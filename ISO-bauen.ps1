@@ -1,26 +1,13 @@
 ﻿# ============================================================================
-#  IT-Tools Live-ISO bauen – vollautomatisch über WSL + Debian
+#  Portable HPE Toolbox – ISO bauen, vollautomatisch über WSL + Debian
 #
 #  Bedienung:
-#    1. Einstellungen hier unten anpassen und speichern
-#    2. Eigene .deb-Dateien (storcli, perccli, ilorest ...) in den Ordner "extra-debs" legen
-#    3. ISO-bauen.cmd doppelklicken
+#    1. ISO-bauen.cmd starten. Beim ersten Mal wird "einstellungen.local.ps1"
+#       angelegt und im Editor geöffnet: dort Hostname, Passwort usw. eintragen.
+#    2. Eigene .deb-Dateien (storcli, perccli, ilorest ...) in "extra-debs" legen
+#    3. ISO-bauen.cmd erneut starten
 #  Die fertige ISO liegt danach im Ordner "ausgabe".
-# ============================================================================
-
-# ============================== EINSTELLUNGEN ===============================
-$Hostname          = "meinserver"        # fester Hostname des Live-Systems
-$RootPasswort      = "BitteAendern!"     # Root-Passwort (Konsole und SSH)
-$PasswortAnzeigen  = $true               # Passwort in der Start-Übersicht zeigen (steht dann im Klartext in der ISO)
-$SshPasswortLogin  = $true               # $false = SSH nur mit Key
-$SshPublicKey      = ""                  # optional, z.B. "C:\Users\Max\.ssh\id_ed25519.pub"
-$DnsServer         = ""                  # leer = DNS vom DHCP, sonst z.B. "192.168.1.1"
-$HpeTools          = $true               # HPE ssacli / ssaducli / hponcfg einbauen
-$ZusatzPakete      = ""                  # weitere Debian-Pakete, z.B. "zfsutils-linux sysstat"
-$Tastatur          = "de"
-$Sprache           = "de_DE.UTF-8"
-$Zeitzone          = "Europe/Berlin"
-$WslDistribution   = "Debian"            # WSL-Distribution, in der gebaut wird (wird bei Bedarf installiert)
+#  Diese Datei muss normalerweise nicht bearbeitet werden.
 # ============================================================================
 
 $ErrorActionPreference = "Continue"   # Fehler werden unten selbst geprüft
@@ -28,24 +15,48 @@ $Root    = $PSScriptRoot
 $DebDir  = Join-Path $Root "extra-debs"
 $OutDir  = Join-Path $Root "ausgabe"
 $BuildSh = Join-Path $Root "build-iso.sh"
+$Vorlage = Join-Path $Root "einstellungen.beispiel.ps1"
+$Lokal   = Join-Path $Root "einstellungen.local.ps1"
 $env:WSL_UTF8 = "1"   # wsl.exe-Ausgaben als UTF-8 statt UTF-16
 
 function Schritt($Text) { Write-Host ""; Write-Host ">>> $Text" -ForegroundColor Cyan }
 function Fehler($Text)  { Write-Host ""; Write-Host "FEHLER: $Text" -ForegroundColor Red; exit 1 }
 function Q($Wert)       { "'" + ("$Wert" -replace "'", "'\''") + "'" }      # für die Linux-Einstellungsdatei
 function JaNein($Bool)  { if ($Bool) { "yes" } else { "no" } }
-function Invoke-Wsl           { & wsl.exe -d $WslDistribution -u root --exec @args }   # --exec: ohne Shell, Argumente unverändert
+function Invoke-Wsl     { & wsl.exe -d $WslDistribution -u root --exec @args }   # --exec: ohne Shell, Argumente unverändert
 function WslPfad($Pfad) { $r = & wsl.exe -d $WslDistribution -u root --exec wslpath -a ($Pfad -replace '\\', '/'); "$r".Trim() }
 
+$Version = "dev"
+if (Test-Path (Join-Path $Root "VERSION")) { $Version = (Get-Content (Join-Path $Root "VERSION") -TotalCount 1).Trim() }
+
 Write-Host "=============================================" -ForegroundColor Cyan
-Write-Host "      IT-Tools Live-ISO  –  Builder" -ForegroundColor Cyan
+Write-Host "   Portable HPE Toolbox  –  Builder v$Version" -ForegroundColor Cyan
 Write-Host "=============================================" -ForegroundColor Cyan
+
+# ---------- Einstellungen laden ----------
+if (-not (Test-Path $Lokal)) {
+    if (-not (Test-Path $Vorlage)) { Fehler "einstellungen.beispiel.ps1 fehlt im Ordner $Root" }
+    Copy-Item $Vorlage $Lokal
+    Write-Host ""
+    Write-Host "Die Datei einstellungen.local.ps1 wurde angelegt und wird jetzt im Editor geöffnet." -ForegroundColor Yellow
+    Write-Host "Trage dort mindestens Hostname und Root-Passwort ein, speichere und starte ISO-bauen.cmd erneut." -ForegroundColor Yellow
+    Start-Process notepad.exe $Lokal
+    exit 0
+}
+. $Lokal
+# Standardwerte für Einstellungen, die in älteren lokalen Dateien noch fehlen
+if ($null -eq $FallbackIP)        { $FallbackIP = "" }
+if ($null -eq $FallbackGateway)   { $FallbackGateway = "" }
+if ($null -eq $FallbackDns)       { $FallbackDns = "" }
+if ($null -eq $FallbackWartezeit) { $FallbackWartezeit = 30 }
 
 # ---------- Einstellungen prüfen ----------
 if (-not (Test-Path $BuildSh)) { Fehler "build-iso.sh fehlt im Ordner $Root" }
-if ($RootPasswort -eq "BitteAendern!" -or -not $RootPasswort) { Fehler "Bitte zuerst in ISO-bauen.ps1 ein eigenes Root-Passwort eintragen." }
+if ($RootPasswort -eq "BitteAendern!" -or -not $RootPasswort) { Fehler "Bitte zuerst in einstellungen.local.ps1 ein eigenes Root-Passwort eintragen." }
 if ($Hostname -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$') { Fehler "Ungültiger Hostname '$Hostname' (nur Buchstaben, Ziffern und Bindestrich)." }
 if ($SshPublicKey -and -not (Test-Path $SshPublicKey)) { Fehler "SSH-Key-Datei nicht gefunden: $SshPublicKey" }
+if ($FallbackIP -and $FallbackIP -notmatch '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$') { Fehler "FallbackIP '$FallbackIP' muss mit Netzmaske angegeben werden, z.B. 192.168.1.250/24" }
+if ($FallbackWartezeit -notmatch '^\d+$') { Fehler "FallbackWartezeit muss eine Zahl (Sekunden) sein." }
 New-Item -ItemType Directory -Force -Path $DebDir, $OutDir | Out-Null
 
 # ---------- 1. WSL vorhanden? ----------
@@ -112,6 +123,11 @@ $einstellungen = @(
     "KEYBOARD=$(Q $Tastatur)"
     "LOCALE=$(Q $Sprache)"
     "TIMEZONE=$(Q $Zeitzone)"
+    "FALLBACK_IP=$(Q $FallbackIP)"
+    "FALLBACK_GW=$(Q $FallbackGateway)"
+    "FALLBACK_DNS=$(Q $FallbackDns)"
+    "FALLBACK_WAIT=$(Q $FallbackWartezeit)"
+    "TOOLBOX_VERSION=$(Q $Version)"
     "EXTRA_DEBS_DIR=$(Q (WslPfad $DebDir))"
     "OUTPUT_DIR=$(Q (WslPfad $OutDir))"
     "COPY_TO_WINDOWS=no"

@@ -1,0 +1,77 @@
+name: Skripte prüfen
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  bash:
+    name: Bash (build-iso.sh und erzeugte Skripte)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax build-iso.sh
+        run: bash -n build-iso.sh
+
+      - name: Erzeugte Skripte herauslösen
+        run: |
+          mkdir -p erzeugt
+          # Jedes "cat > $INC/.../<name> <<'EOF'" bis zur nächsten EOF-Zeile ausschneiden
+          awk '
+            /^cat > \$INC\/usr\/local\/s?bin\/[a-z-]+ <<.EOF.$/ {
+              n = $3; sub(/.*\//, "", n); f = "erzeugt/" n; next
+            }
+            f && /^EOF$/ { close(f); f = ""; next }
+            f { print > f }
+          ' build-iso.sh
+          ls -l erzeugt
+
+      - name: Syntax der erzeugten Skripte
+        run: |
+          for f in erzeugt/*; do
+            head -n1 "$f" | grep -q bash && bash -n "$f" || sh -n "$f"
+            echo "ok: $f"
+          done
+
+      - name: ShellCheck (nur Fehler)
+        run: shellcheck -S error build-iso.sh erzeugt/*
+
+  powershell:
+    name: PowerShell (ISO-bauen.ps1, Einstellungen)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax
+        shell: pwsh
+        run: |
+          $fehler = 0
+          foreach ($f in 'ISO-bauen.ps1', 'einstellungen.beispiel.ps1') {
+            $err = $null; $tok = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tok, [ref]$err)
+            if ($err) { $err | ForEach-Object { Write-Host "::error file=$f,line=$($_.Extent.StartLineNumber)::$($_.Message)" }; $fehler++ }
+            else { Write-Host "ok: $f" }
+          }
+          exit $fehler
+
+      - name: PSScriptAnalyzer (nur Fehler)
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $r = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
+          $r | Format-Table -AutoSize
+          if ($r) { exit 1 }
+
+  geheimnisse:
+    name: Kein Passwort im Repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: einstellungen.local.ps1 darf nicht eingecheckt sein
+        run: |
+          if git ls-files --error-unmatch einstellungen.local.ps1 2>/dev/null; then
+            echo "::error::einstellungen.local.ps1 ist im Repository – sie enthält das Root-Passwort!"; exit 1
+          fi
+      - name: Vorlage enthält nur den Platzhalter
+        run: grep -q '^\$RootPasswort *= *"BitteAendern!"' einstellungen.beispiel.ps1

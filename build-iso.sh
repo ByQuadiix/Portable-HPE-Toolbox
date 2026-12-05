@@ -7,6 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Optionale Einstellungsdatei (wird von ISO-bauen.ps1 erzeugt) überschreibt die Standardwerte
+# shellcheck source=/dev/null
 if [ -n "${1:-}" ] && [ -f "$1" ]; then . "$1"; fi
 
 # ======================= EINSTELLUNGEN (Standardwerte) =======================
@@ -20,12 +21,17 @@ if [ -n "${1:-}" ] && [ -f "$1" ]; then . "$1"; fi
 : "${SHOW_PASSWORD:=yes}"              # Passwort in der Start-Übersicht anzeigen (steht dann im Klartext in der ISO!)
 : "${SSH_PUBKEY_FILE:=}"               # z.B. /home/ich/.ssh/id_ed25519.pub (optional)
 : "${DNS_SERVER:=}"                    # leer = DNS vom DHCP; sonst z.B. "192.168.1.1"
+: "${FALLBACK_IP:=}"                   # feste IP, falls DHCP nicht antwortet, z.B. "192.168.1.250/24" (leer = aus)
+: "${FALLBACK_GW:=}"                   # Gateway für die Fallback-IP
+: "${FALLBACK_DNS:=}"                  # DNS für die Fallback-IP
+: "${FALLBACK_WAIT:=30}"               # Sekunden Wartezeit auf DHCP
 : "${HPE_TOOLS:=yes}"                  # HPE ssacli / ssaducli / hponcfg aus dem HPE-Repo
 : "${EXTRA_PACKAGES:=}"                # weitere Debian-Pakete, durch Leerzeichen getrennt
 : "${EXTRA_DEBS_DIR:=$SCRIPT_DIR/extra-debs}"  # eigene .deb-Dateien (storcli, perccli, ilorest ...)
 : "${OUTPUT_DIR:=}"                    # fertige ISO zusätzlich hierhin kopieren
 : "${COPY_TO_WINDOWS:=yes}"            # unter WSL ohne OUTPUT_DIR: ISO nach Windows "Downloads" kopieren
 : "${BUILD_DIR:=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/live-iso-build}"
+: "${TOOLBOX_VERSION:=$(head -n1 "$SCRIPT_DIR/VERSION" 2>/dev/null || echo dev)}"
 # =============================================================================
 
 [ "$(id -u)" -eq 0 ] || { echo "Bitte als root ausführen (sudo)."; exit 1; }
@@ -164,6 +170,13 @@ fi
 mkdir -p $INC/etc/live-info $INC/usr/local/bin $INC/usr/local/sbin $INC/etc/profile.d
 : > $INC/etc/motd
 date '+%d.%m.%Y %H:%M' > $INC/etc/live-info/build-date
+echo "$TOOLBOX_VERSION" > $INC/etc/live-info/version
+{
+  printf 'FALLBACK_IP=%q\n'   "$FALLBACK_IP"
+  printf 'FALLBACK_GW=%q\n'   "$FALLBACK_GW"
+  printf 'FALLBACK_DNS=%q\n'  "$FALLBACK_DNS"
+  printf 'FALLBACK_WAIT=%q\n' "$FALLBACK_WAIT"
+} > $INC/etc/live-info/fallback.conf
 if [ -n "$ROOT_PW_PLAIN" ]; then printf '%s\n' "$ROOT_PW_PLAIN" > $INC/etc/live-info/root-password; fi
 unset ROOT_PW_PLAIN
 
@@ -207,8 +220,10 @@ DOMAIN=$(awk '/^(search|domain)/{$1=""; sub(/^ /,""); print; exit}' "$RESOLV" 2>
 if [ -r /etc/live-info/root-password ]; then PW=$(cat /etc/live-info/root-password); PWC=$Y
 else PW="(nicht hinterlegt – wurde beim Bauen festgelegt)"; PWC=$D; fi
 
+FALLBACK=""; [ -s /run/live-info/fallback-active ] && FALLBACK="  (Fallback, kein DHCP)"
+
 top
-center "IT-TOOLS  LIVE-SYSTEM"
+center "PORTABLE HPE TOOLBOX  v$(cat /etc/live-info/version 2>/dev/null)"
 center "$HOST  ·  $OS  ·  Kernel $(uname -r)" "$D"
 section "ZUGANG"
 row "Benutzer" "root"
@@ -218,7 +233,9 @@ row "SSH" "ssh root@${MAINIP:-<IP-Adresse>}" "$G"
 
 section "NETZWERK"
 row "Hostname" "$HOST${DOMAIN:+  (Domain: $DOMAIN)}"
-if [ -n "$MAINCIDR" ]; then row "IP-Adresse" "$MAINCIDR  über $GWDEV" "$G"
+if [ -n "$MAINCIDR" ] && [ -n "$FALLBACK" ]; then row "IP-Adresse" "$MAINCIDR  über $GWDEV$FALLBACK" "$Y"
+elif [ -n "$MAINCIDR" ]; then row "IP-Adresse" "$MAINCIDR  über $GWDEV" "$G"
+elif [ -n "$FALLBACK" ]; then row "IP-Adresse" "$(cut -d' ' -f2 /run/live-info/fallback-active)  über $(cut -d' ' -f1 /run/live-info/fallback-active)$FALLBACK" "$Y"
 else row "IP-Adresse" "keine – kein DHCP-Server oder kein Kabel?" "$R"; fi
 row "Gateway" "${GW:--}"
 row "DNS-Server" "${DNS:--}"
@@ -253,7 +270,7 @@ for i in "${!DISKS[@]}"; do
 done
 
 section "HILFE"
-row "Befehle" "info = diese Übersicht   ·   hilfe = Tool-Liste" "$T"
+row "Befehle" "info = Übersicht  ·  hilfe = Tools  ·  report = Diagnose" "$T"
 center "ISO gebaut am $(cat /etc/live-info/build-date 2>/dev/null)" "$D"
 bottom
 EOF
@@ -277,8 +294,190 @@ ${C}  WICHTIGE WERKZEUGE${N}
   ${Y}Testen${N}        stress-ng --cpu 0 -t 60  ·  memtester 1G 1  ·  fio
   ${Y}Retten${N}        testdisk  ·  ddrescue  ·  partclone  ·  nwipe (LÖSCHT Platten!)
   ${Y}Sonstiges${N}     mc (Dateimanager)  ·  tmux  ·  htop / btop  ·  ncdu
+  ${Y}Diagnose${N}      report        ZIP mit RAID-, SMART-, iLO- und Systemdaten nach /root/reports
+                report usb    dasselbe direkt auf einen eingesteckten USB-Stick
 
 TXT
+EOF
+
+# Befehl "report": Diagnosedaten als ZIP sammeln
+cat > $INC/usr/local/bin/report <<'EOF'
+#!/bin/bash
+# Sammelt Diagnosedaten (RAID, SMART, iLO/IPMI, Hardware, Netzwerk) in einem ZIP.
+# Aufruf:  report            -> /root/reports
+#          report usb        -> auf einen eingesteckten USB-Stick (FAT/exFAT/NTFS/ext4)
+#          report /ziel/dir  -> in einen beliebigen Ordner
+export LC_ALL=C.UTF-8
+C=$'\e[1;36m'; G=$'\e[1;32m'; Y=$'\e[1;33m'; R=$'\e[1;31m'; N=$'\e[0m'
+[ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen."; exit 1; }
+
+HOST=$(hostname); TS=$(date +%Y-%m-%d_%H%M)
+SN=$(sed 's/ *$//; s/[^A-Za-z0-9_-]//g' /sys/class/dmi/id/product_serial 2>/dev/null)
+NAME="report-${HOST}${SN:+-$SN}-$TS"
+WORK=$(mktemp -d); D="$WORK/$NAME"
+mkdir -p "$D/system" "$D/storage" "$D/hpe" "$D/ipmi" "$D/netzwerk"
+trap 'rm -rf "$WORK"' EXIT
+
+have() { command -v "$1" >/dev/null 2>&1; }
+run()  {  # run <datei> <befehl...>
+  local f="$1"; shift
+  printf '  %-52s' "$f"
+  { echo "# $*"; echo "# $(date '+%d.%m.%Y %H:%M:%S')"; echo; timeout 300 "$@"; } > "$D/$f" 2>&1
+  local rc=$?
+  if [ $rc -eq 0 ]; then echo "${G}ok${N}"; elif [ $rc -eq 124 ]; then echo "${Y}Zeitüberschreitung${N}"; else echo "${Y}rc=$rc${N}"; fi
+}
+
+echo; echo "${C}Diagnosebericht wird erstellt: $NAME${N}"; echo
+
+echo "${C}System${N}"
+run system/uname.txt            uname -a
+run system/os-release.txt       cat /etc/os-release /etc/live-info/version /etc/live-info/build-date
+run system/dmidecode.txt        dmidecode
+run system/lspci.txt            lspci -nnk
+run system/lsusb.txt            lsusb
+run system/lshw.txt             lshw
+run system/inxi.txt             inxi -Fxxz -c0
+run system/cpuinfo.txt          cat /proc/cpuinfo
+run system/meminfo.txt          cat /proc/meminfo
+run system/sensors.txt          sensors
+run system/ras-summary.txt      ras-mc-ctl --summary
+run system/ras-errors.txt       ras-mc-ctl --errors
+run system/dmesg.txt            dmesg -T
+run system/journal.txt          journalctl -b --no-pager
+
+echo "${C}Laufwerke${N}"
+run storage/lsblk.txt           lsblk -o NAME,SIZE,TYPE,FSTYPE,MODEL,SERIAL,TRAN,ROTA,MOUNTPOINT
+run storage/blkid.txt           blkid
+run storage/lsscsi.txt          lsscsi -s
+run storage/mdstat.txt          cat /proc/mdstat
+run storage/mdadm.txt           mdadm --detail --scan --verbose
+run storage/lvm.txt             sh -c 'pvs; echo; vgs; echo; lvs -a'
+run storage/smart-scan.txt      smartctl --scan-open
+smartctl --scan-open 2>/dev/null | while read -r dev _ typ _; do
+  [ -n "$dev" ] || continue
+  run "storage/smart-$(basename "$dev")-${typ//[^A-Za-z0-9]/_}.txt" smartctl -x "$dev" -d "$typ"
+done
+if have nvme; then
+  run storage/nvme-list.txt     nvme list
+  for n in /dev/nvme[0-9]; do [ -e "$n" ] && run "storage/nvme-$(basename "$n")-smart.txt" nvme smart-log "$n"; done
+fi
+
+echo "${C}HPE${N}"
+if have ssacli; then
+  run hpe/ssacli-config-detail.txt ssacli ctrl all show config detail
+  run hpe/ssacli-status.txt        ssacli ctrl all show status
+else echo "  ssacli nicht installiert"; fi
+if have ssaducli; then run hpe/ssaducli.txt ssaducli -v -f "$D/hpe/ssaducli-report.zip"; fi
+if have hponcfg;  then run hpe/hponcfg.txt  hponcfg -w "$D/hpe/ilo-config.xml"; fi
+
+echo "${C}iLO / IPMI${N}"
+modprobe ipmi_devintf 2>/dev/null; timeout 15 modprobe ipmi_si 2>/dev/null
+if [ -e /dev/ipmi0 ]; then
+  run ipmi/mc-info.txt          ipmitool mc info
+  run ipmi/lan-1.txt            ipmitool lan print 1
+  run ipmi/lan-2.txt            ipmitool lan print 2
+  run ipmi/sel.txt              ipmitool sel elist
+  run ipmi/sdr.txt              ipmitool sdr elist
+  run ipmi/fru.txt              ipmitool fru
+else echo "  kein IPMI-Gerät gefunden"; fi
+
+echo "${C}Netzwerk${N}"
+run netzwerk/ip-addr.txt        ip -d addr
+run netzwerk/ip-route.txt       ip route
+run netzwerk/networkctl.txt     networkctl status --all --no-pager
+run netzwerk/dns.txt            resolvectl status --no-pager
+run netzwerk/lldp.txt           lldpcli show neighbors details
+for d in /sys/class/net/*; do
+  [ -e "$d/device" ] || continue; n=${d##*/}
+  run "netzwerk/ethtool-$n.txt" sh -c "ethtool $n; echo; ethtool -i $n; echo; ethtool -S $n"
+done
+
+# ---------- Packen ----------
+(cd "$WORK" && zip -qr "$NAME.zip" "$NAME")
+ZIP="$WORK/$NAME.zip"
+
+# ---------- Ziel ----------
+ZIEL="${1:-/root/reports}"; UMOUNT=""
+if [ "$ZIEL" = "usb" ]; then
+  LIVE=$(findmnt -no SOURCE /run/live/medium 2>/dev/null); LIVEDISK=""
+  [ -n "$LIVE" ] && LIVEDISK=$(lsblk -no PKNAME "$LIVE" 2>/dev/null | head -1)
+  [ -z "$LIVEDISK" ] && [ -n "$LIVE" ] && LIVEDISK=$(basename "$LIVE")
+  PART=""
+  while read -r disk tran; do
+    [ "$tran" = usb ] || continue
+    [ "$(basename "$disk")" = "$LIVEDISK" ] && continue
+    PART=$(lsblk -rpno NAME,FSTYPE "$disk" | awk '$2 ~ /^(vfat|exfat|ntfs|ext4)$/ {print $1; exit}')
+    [ -n "$PART" ] && break
+  done < <(lsblk -dpno NAME,TRAN)
+  [ -n "$PART" ] || { echo; echo "${R}Kein beschreibbarer USB-Stick gefunden.${N} Bericht wird stattdessen in /root/reports gespeichert."; ZIEL=/root/reports; }
+  if [ -n "$PART" ]; then
+    MP=$(findmnt -no TARGET "$PART" 2>/dev/null | head -1)
+    if [ -z "$MP" ]; then
+      MP=/mnt/report-usb; mkdir -p "$MP"
+      mount "$PART" "$MP" || { echo "${R}USB-Stick $PART ließ sich nicht einbinden.${N}"; exit 1; }
+      UMOUNT=$MP
+    fi
+    ZIEL="$MP"
+  fi
+fi
+mkdir -p "$ZIEL" && cp "$ZIP" "$ZIEL/" && sync
+GROESSE=$(du -h "$ZIEL/$NAME.zip" | cut -f1)
+[ -n "$UMOUNT" ] && umount "$UMOUNT"
+
+echo
+echo "${G}Fertig:${N} $ZIEL/$NAME.zip  ($GROESSE)"
+[ -n "$UMOUNT" ] && echo "Der USB-Stick wurde ausgehängt und kann abgezogen werden."
+IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
+if [ -z "$UMOUNT" ] && [ -n "$IP" ]; then
+  echo "Abholen per SCP (z.B. aus Windows-PowerShell):"
+  echo "  scp root@$IP:$ZIEL/$NAME.zip ."
+fi
+EOF
+
+# Fallback: feste IP setzen, wenn DHCP nicht antwortet
+cat > $INC/usr/local/sbin/live-fallback-ip <<'EOF'
+#!/bin/bash
+. /etc/live-info/fallback.conf 2>/dev/null || exit 0
+[ -n "$FALLBACK_IP" ] || exit 0
+has_ip() { ip -4 -o addr show scope global | grep -q .; }
+for ((i = 0; i < ${FALLBACK_WAIT:-30}; i++)); do has_ip && exit 0; sleep 1; done
+has_ip && exit 0
+# bevorzugt die erste Karte mit Kabel, sonst die erste physische Karte
+IF=""
+for d in /sys/class/net/*; do
+  [ -e "$d/device" ] || continue
+  n=${d##*/}; [ -z "$IF" ] && IF=$n
+  if [ "$(cat "$d/carrier" 2>/dev/null)" = 1 ]; then IF=$n; break; fi
+done
+[ -n "$IF" ] || exit 0
+mkdir -p /run/systemd/network /run/live-info
+{
+  echo "[Match]"
+  echo "Name=$IF"
+  echo
+  echo "[Network]"
+  echo "DHCP=yes"
+  echo "Address=$FALLBACK_IP"
+  if [ -n "$FALLBACK_GW" ];  then echo "Gateway=$FALLBACK_GW"; fi
+  if [ -n "$FALLBACK_DNS" ]; then echo "DNS=$FALLBACK_DNS"; fi
+} > /run/systemd/network/10-fallback.network
+networkctl reload
+networkctl reconfigure "$IF"
+echo "$IF $FALLBACK_IP" > /run/live-info/fallback-active
+EOF
+
+cat > $INC/etc/systemd/system/live-fallback-ip.service <<'EOF'
+[Unit]
+Description=Feste Fallback-IP setzen, wenn DHCP nicht antwortet
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/live-fallback-ip
+
+[Install]
+WantedBy=multi-user.target
 EOF
 
 # iLO/BMC-Adresse einmal beim Start ermitteln (läuft im Hintergrund)
@@ -320,7 +519,7 @@ EOF
 # Login-Hinweis auf den anderen Konsolen (Alt+F2 ... F6)
 cat > $INC/etc/issue <<'EOF'
 
-  IT-Tools Live-System  ·  \n  ·  IP: \4
+  Portable HPE Toolbox  ·  \n  ·  IP: \4
   Login: root
 
 EOF
@@ -332,10 +531,10 @@ set -e
 echo 'root:${ROOT_HASH}' | chpasswd -e
 if [ -f /root/.ssh/authorized_keys ]; then chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; fi
 rm -f /etc/ssh/ssh_host_*
-chmod 755 /usr/local/bin/info /usr/local/bin/hilfe /usr/local/sbin/live-bmc-detect
+chmod 755 /usr/local/bin/info /usr/local/bin/hilfe /usr/local/bin/report /usr/local/sbin/live-bmc-detect /usr/local/sbin/live-fallback-ip
 if [ -f /etc/live-info/root-password ]; then chmod 600 /etc/live-info/root-password; fi
 rm -f /etc/update-motd.d/10-uname
-systemctl enable systemd-networkd systemd-resolved ssh ssh-hostkeys lldpd live-bmc-detect
+systemctl enable systemd-networkd systemd-resolved ssh ssh-hostkeys lldpd live-bmc-detect live-fallback-ip
 systemctl disable networking 2>/dev/null || true   # DHCP macht systemd-networkd
 EOF
 

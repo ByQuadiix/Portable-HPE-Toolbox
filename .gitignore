@@ -9,3 +9,6 @@ extra-debs/*.deb
 # Temporaeres
 *.log
 *.env
+
+# Lokale Einstellungen mit Passwort – niemals committen
+einstellungen.local.ps1
