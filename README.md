@@ -91,3 +91,9 @@ Im Live-System zeigt `info` die Übersicht erneut, `hilfe` zeigt die wichtigsten
 - SSH erlaubt ausschließlich `root`. Der Live-Standardbenutzer `user` ist für SSH gesperrt.
 - SSH-Host-Keys werden bei jedem Start neu erzeugt.
 - Trage dein echtes Passwort nicht in eine Version von `ISO-bauen.ps1` ein, die du ins Repository committest.
+
+## Lizenz
+
+Die Skripte in diesem Repository stehen unter der [MIT-Lizenz](LICENSE).
+
+Die gebaute ISO enthält Software mit eigenen Lizenzen: Debian-Pakete (darunter `non-free-firmware`), HPE-Tools aus dem HPE-Repository und alles, was du über `extra-debs/` hinzufügst. Für diese Bestandteile gelten jeweils deren Lizenzbedingungen. Wer eine gebaute ISO weitergibt, sollte das berücksichtigen.
