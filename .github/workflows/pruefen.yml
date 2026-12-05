@@ -19,7 +19,7 @@ jobs:
           mkdir -p erzeugt
           # Jedes "cat > $INC/.../<name> <<'EOF'" bis zur nächsten EOF-Zeile ausschneiden
           awk '
-            /^cat > \$INC\/usr\/local\/s?bin\/[a-z-]+ <<.EOF.$/ {
+            /^cat > \$INC\/usr\/local\/(s?bin|lib\/toolbox)\/[a-z.-]+ <<.EOF.$/ {
               n = $3; sub(/.*\//, "", n); f = "erzeugt/" n; next
             }
             f && /^EOF$/ { close(f); f = ""; next }

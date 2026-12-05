@@ -270,7 +270,7 @@ for i in "${!DISKS[@]}"; do
 done
 
 section "HILFE"
-row "Befehle" "info = Übersicht  ·  hilfe = Tools  ·  report = Diagnose" "$T"
+row "Befehle" "info  ·  hilfe  ·  report  ·  belastung  ·  loeschen" "$T"
 center "ISO gebaut am $(cat /etc/live-info/build-date 2>/dev/null)" "$D"
 bottom
 EOF
@@ -294,8 +294,14 @@ ${C}  WICHTIGE WERKZEUGE${N}
   ${Y}Testen${N}        stress-ng --cpu 0 -t 60  ·  memtester 1G 1  ·  fio
   ${Y}Retten${N}        testdisk  ·  ddrescue  ·  partclone  ·  nwipe (LÖSCHT Platten!)
   ${Y}Sonstiges${N}     mc (Dateimanager)  ·  tmux  ·  htop / btop  ·  ncdu
-  ${Y}Diagnose${N}      report        ZIP mit RAID-, SMART-, iLO- und Systemdaten nach /root/reports
-                report usb    dasselbe direkt auf einen eingesteckten USB-Stick
+  ${Y}RAID HPE MR${N}   storcli64 /call show  ·  storcli2 /call show   (MR-Controller, Gen10 Plus/Gen11)
+
+${C}  TOOLBOX-BEFEHLE${N}   (Ziel jeweils: leer = /root/reports, usb = eingesteckter USB-Stick)
+  ────────────────────────────────────────────────────────────────────────
+  ${Y}report${N}        [usb]          ZIP mit RAID-, SMART-, iLO- und Systemdaten
+  ${Y}belastung${N}     [min] [usb]    Belastungstest CPU/RAM/Laufwerke mit Ergebnis (Standard 30 min)
+  ${Y}loeschen${N}      [usb]          Laufwerke sicher löschen + PDF-Löschprotokoll (nwipe)
+                [--methode zero|prng|dodshort|dod|gutmann]   Details: loeschen --help
 
 TXT
 EOF
@@ -308,7 +314,7 @@ cat > $INC/usr/local/bin/report <<'EOF'
 #          report usb        -> auf einen eingesteckten USB-Stick (FAT/exFAT/NTFS/ext4)
 #          report /ziel/dir  -> in einen beliebigen Ordner
 export LC_ALL=C.UTF-8
-C=$'\e[1;36m'; G=$'\e[1;32m'; Y=$'\e[1;33m'; R=$'\e[1;31m'; N=$'\e[0m'
+C=$'\e[1;36m'; G=$'\e[1;32m'; Y=$'\e[1;33m'; N=$'\e[0m'
 [ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen."; exit 1; }
 
 HOST=$(hostname); TS=$(date +%Y-%m-%d_%H%M)
@@ -369,6 +375,13 @@ if have ssacli; then
 else echo "  ssacli nicht installiert"; fi
 if have ssaducli; then run hpe/ssaducli.txt ssaducli -v -f "$D/hpe/ssaducli-report.zip"; fi
 if have hponcfg;  then run hpe/hponcfg.txt  hponcfg -w "$D/hpe/ilo-config.xml"; fi
+for s in storcli64 storcli2; do   # HPE MR-Controller (Broadcom)
+  if have $s && $s show 2>/dev/null | grep -qiE 'Number of Controllers *= *[1-9]|Ctl'; then
+    run "hpe/$s-controller.txt" $s /call show all
+    run "hpe/$s-laufwerke.txt"  $s /call/eall/sall show all
+    run "hpe/$s-ereignisse.txt" $s /call show events
+  fi
+done
 
 echo "${C}iLO / IPMI${N}"
 modprobe ipmi_devintf 2>/dev/null; timeout 15 modprobe ipmi_si 2>/dev/null
@@ -397,41 +410,361 @@ done
 ZIP="$WORK/$NAME.zip"
 
 # ---------- Ziel ----------
-ZIEL="${1:-/root/reports}"; UMOUNT=""
-if [ "$ZIEL" = "usb" ]; then
-  LIVE=$(findmnt -no SOURCE /run/live/medium 2>/dev/null); LIVEDISK=""
-  [ -n "$LIVE" ] && LIVEDISK=$(lsblk -no PKNAME "$LIVE" 2>/dev/null | head -1)
-  [ -z "$LIVEDISK" ] && [ -n "$LIVE" ] && LIVEDISK=$(basename "$LIVE")
-  PART=""
-  while read -r disk tran; do
-    [ "$tran" = usb ] || continue
-    [ "$(basename "$disk")" = "$LIVEDISK" ] && continue
-    PART=$(lsblk -rpno NAME,FSTYPE "$disk" | awk '$2 ~ /^(vfat|exfat|ntfs|ext4)$/ {print $1; exit}')
-    [ -n "$PART" ] && break
-  done < <(lsblk -dpno NAME,TRAN)
-  [ -n "$PART" ] || { echo; echo "${R}Kein beschreibbarer USB-Stick gefunden.${N} Bericht wird stattdessen in /root/reports gespeichert."; ZIEL=/root/reports; }
-  if [ -n "$PART" ]; then
-    MP=$(findmnt -no TARGET "$PART" 2>/dev/null | head -1)
-    if [ -z "$MP" ]; then
-      MP=/mnt/report-usb; mkdir -p "$MP"
-      mount "$PART" "$MP" || { echo "${R}USB-Stick $PART ließ sich nicht einbinden.${N}"; exit 1; }
-      UMOUNT=$MP
+# shellcheck source=/dev/null
+. /usr/local/lib/toolbox/ziel.sh
+ziel_oeffnen "${1:-}" || exit 1
+cp "$ZIP" "$ZIEL/"
+echo
+echo "${G}Fertig:${N} $ZIEL/$NAME.zip  ($(du -h "$ZIEL/$NAME.zip" | cut -f1))"
+ziel_abholhinweis "$ZIEL/$NAME.zip"
+ziel_schliessen
+EOF
+
+# Gemeinsame Funktionen für report, loeschen und belastung
+mkdir -p $INC/usr/local/lib/toolbox
+cat > $INC/usr/local/lib/toolbox/ziel.sh <<'EOF'
+#!/bin/bash
+# Gemeinsame Hilfsfunktionen der Toolbox-Befehle (wird per "source" geladen).
+#   live_disk          Laufwerk, von dem das Live-System läuft (z.B. sdb)
+#   ziel_oeffnen ARG   setzt ZIEL: ""=/root/reports, "usb"=erster USB-Stick, sonst Ordner
+#   ziel_disk          Laufwerk, auf dem ZIEL liegt (leer, wenn im RAM)
+#   ziel_abholhinweis  zeigt den scp-Befehl zum Abholen
+#   ziel_schliessen    sync und ggf. USB-Stick aushängen
+
+# Physisches Laufwerk (z.B. sdb) zu einem Gerät, auch durch Partition, Device-Mapper (Ventoy) hindurch
+disk_von() {
+  case "$1" in /dev/*) ;; *) return 0 ;; esac
+  lsblk -snro NAME,TYPE "$1" 2>/dev/null | awk '$2 == "disk" {print $1; exit}'
+}
+
+# Alle Laufwerke, von denen das Live-System läuft (normal, per findiso oder unter Ventoy)
+live_disk() {
+  local m
+  for m in /run/live/medium /run/live/findiso; do
+    disk_von "$(findmnt -no SOURCE "$m" 2>/dev/null)"
+  done | sort -u
+}
+
+ziel_oeffnen() {
+  ZIEL="${1:-/root/reports}"; ZIEL_UMOUNT=""
+  if [ "$ZIEL" = usb ]; then
+    local livedisk part="" disk tran mp
+    livedisk=$(live_disk)
+    while read -r disk tran; do
+      [ "$tran" = usb ] || continue
+      grep -qxF "$(basename "$disk")" <<< "$livedisk" && continue
+      part=$(lsblk -rpno NAME,FSTYPE "$disk" | awk '$2 ~ /^(vfat|exfat|ntfs|ext4)$/ {print $1; exit}')
+      [ -n "$part" ] && break
+    done < <(lsblk -dpno NAME,TRAN)
+    if [ -z "$part" ]; then
+      echo "Kein beschreibbarer USB-Stick gefunden – verwende stattdessen /root/reports." >&2
+      ZIEL=/root/reports
+    else
+      mp=$(findmnt -no TARGET "$part" 2>/dev/null | head -n1)
+      if [ -z "$mp" ]; then
+        mp=/mnt/toolbox-usb; mkdir -p "$mp"
+        mount "$part" "$mp" || { echo "USB-Stick $part ließ sich nicht einbinden." >&2; return 1; }
+        ZIEL_UMOUNT=$mp
+      fi
+      ZIEL=$mp
     fi
-    ZIEL="$MP"
   fi
-fi
-mkdir -p "$ZIEL" && cp "$ZIP" "$ZIEL/" && sync
-GROESSE=$(du -h "$ZIEL/$NAME.zip" | cut -f1)
-[ -n "$UMOUNT" ] && umount "$UMOUNT"
+  mkdir -p "$ZIEL"
+}
+
+ziel_disk() {
+  [ -n "${ZIEL:-}" ] || return 0
+  disk_von "$(findmnt -no SOURCE --target "$ZIEL" 2>/dev/null)"
+}
+
+ziel_abholhinweis() {
+  local ip
+  [ -z "$ZIEL_UMOUNT" ] || return 0
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
+  if [ -n "$ip" ]; then
+    echo "Abholen per SCP (z.B. aus Windows-PowerShell):"
+    echo "  scp -r root@$ip:$1 ."
+  fi
+}
+
+ziel_schliessen() {
+  sync
+  if [ -n "$ZIEL_UMOUNT" ]; then
+    umount "$ZIEL_UMOUNT" && echo "Der USB-Stick wurde ausgehängt und kann abgezogen werden."
+  fi
+}
+
+# Laufwerksliste als TSV: name size rota tran model serial (ohne Live-Medium, zram, Ziel-Stick)
+laufwerke() {
+  local ausser
+  ausser=$( { live_disk; ziel_disk; } 2>/dev/null | sed '/^$/d')
+  lsblk -dpJ -e 1,7,11 -o NAME,SIZE,TYPE,ROTA,TRAN,MODEL,SERIAL 2>/dev/null \
+    | jq -r '.blockdevices[] | select(.type=="disk") | [.name, .size, (if .rota then "HDD" else "SSD" end), (.tran // "-"), (.model // "-"), (.serial // "-")] | @tsv' \
+    | while IFS=$'\t' read -r n s r t m sn; do
+        b=$(basename "$n")
+        case "$b" in zram*) continue ;; esac
+        [ -n "$ausser" ] && grep -qxF "$b" <<< "$ausser" && continue
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$s" "$r" "$t" "$m" "$sn"
+      done
+}
+EOF
+
+# Befehl "loeschen": Laufwerke mit nwipe löschen, PDF-Löschprotokoll speichern
+cat > $INC/usr/local/bin/loeschen <<'EOF'
+#!/bin/bash
+# Löscht ausgewählte Laufwerke mit nwipe und speichert die PDF-Löschprotokolle.
+# Aufruf: loeschen [usb|/ordner] [--methode prng|zero|dodshort|dod|gutmann|ops2|is5enh] [--runden N]
+export LC_ALL=C.UTF-8
+C=$'\e[1;36m'; G=$'\e[1;32m'; Y=$'\e[1;33m'; R=$'\e[1;31m'; N=$'\e[0m'
+[ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen."; exit 1; }
+# shellcheck source=/dev/null
+. /usr/local/lib/toolbox/ziel.sh
+
+hilfe() {
+  cat <<TXT
+Aufruf: loeschen [usb|/ordner] [--methode M] [--runden N]
+
+  Ziel der Protokolle:  (leer) = /root/reports   usb = eingesteckter USB-Stick
+  --methode  prng      1x Zufallsdaten + Prüfung + Nullen (Standard, NIST 800-88 "Clear")
+             zero      1x Nullen + Prüfung (schnell)
+             dodshort  3 Durchgänge (DoD 5220.22-M kurz)
+             dod       7 Durchgänge (DoD 5220.22-M)
+             gutmann   35 Durchgänge
+             ops2, is5enh
+  --runden   Wiederholungen der Methode (Standard 1)
+TXT
+}
+
+ZIELARG=""; METHODE=prng; RUNDEN=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --methode) METHODE="${2:-}"; shift 2 ;;
+    --runden)  RUNDEN="${2:-}"; shift 2 ;;
+    -h|--help) hilfe; exit 0 ;;
+    *) ZIELARG="$1"; shift ;;
+  esac
+done
+case "$METHODE" in prng|zero|dodshort|dod|gutmann|ops2|is5enh) ;; *) echo "Unbekannte Methode: $METHODE"; hilfe; exit 1 ;; esac
+[[ "$RUNDEN" =~ ^[1-9][0-9]?$ ]] || { echo "--runden muss 1 bis 99 sein."; exit 1; }
+
+ziel_oeffnen "$ZIELARG" || exit 1
+HOST=$(hostname); TS=$(date +%Y-%m-%d_%H%M)
+SN=$(sed 's/ *$//; s/[^A-Za-z0-9_-]//g' /sys/class/dmi/id/product_serial 2>/dev/null)
+PROT="$ZIEL/loeschprotokoll-${HOST}${SN:+-$SN}-$TS"
+
+mapfile -t LISTE < <(laufwerke)
+if [ ${#LISTE[@]} -eq 0 ]; then echo "Keine löschbaren Laufwerke gefunden."; ziel_schliessen; exit 1; fi
 
 echo
-echo "${G}Fertig:${N} $ZIEL/$NAME.zip  ($GROESSE)"
-[ -n "$UMOUNT" ] && echo "Der USB-Stick wurde ausgehängt und kann abgezogen werden."
-IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
-if [ -z "$UMOUNT" ] && [ -n "$IP" ]; then
-  echo "Abholen per SCP (z.B. aus Windows-PowerShell):"
-  echo "  scp root@$IP:$ZIEL/$NAME.zip ."
+echo "${C}LAUFWERKE LÖSCHEN${N}  –  Methode: ${Y}$METHODE${N}, Runden: $RUNDEN, Protokolle nach: $ZIEL"
+echo "(Live-System-Stick und Ziel-Stick sind ausgeblendet.)"
+echo
+echo "   Nr  Gerät              Größe  Typ  Bus   Modell                         Seriennummer"
+for i in "${!LISTE[@]}"; do
+  IFS=$'\t' read -r n s r t m sn <<< "${LISTE[$i]}"
+  printf '   %-3s %-14s %8s  %-4s %-5s %-30.30s %s\n' "$((i+1)))" "$n" "$s" "$r" "$t" "$m" "$sn"
+done
+echo
+if lspci 2>/dev/null | grep -qiE 'smart array|megaraid|raid bus'; then
+  echo "${Y}Hinweis:${N} Hinter einem RAID-Controller sind das logische Laufwerke. Gelöscht wird deren Inhalt,"
+  echo "         das PDF nennt dann die Seriennummer des logischen Laufwerks. Für ein Protokoll pro"
+  echo "         physischer Platte den Controller vorher in den HBA-Modus schalten bzw. Arrays auflösen."
+  echo
 fi
+read -rp "Nummern der zu löschenden Laufwerke (z.B. \"1 3\" oder \"alle\", leer = Abbruch): " AUSWAHL
+[ -n "$AUSWAHL" ] || { echo "Abgebrochen."; ziel_schliessen; exit 0; }
+DEVS=(); SSD=""
+if [ "$AUSWAHL" = alle ]; then AUSWAHL=$(seq 1 ${#LISTE[@]} | tr '\n' ' '); fi
+for nr in $AUSWAHL; do
+  [[ "$nr" =~ ^[0-9]+$ ]] && (( nr >= 1 && nr <= ${#LISTE[@]} )) || { echo "Ungültige Nummer: $nr"; ziel_schliessen; exit 1; }
+  IFS=$'\t' read -r n _ r _ <<< "${LISTE[$((nr-1))]}"
+  DEVS+=("$n"); [ "$r" = SSD ] && SSD=1
+done
+mapfile -t DEVS < <(printf '%s\n' "${DEVS[@]}" | sort -u)
+
+for d in "${DEVS[@]}"; do
+  if lsblk -no MOUNTPOINT "$d" | grep -q .; then
+    echo "${R}$d (oder eine Partition davon) ist eingebunden.${N} Bitte erst aushängen (umount)."; ziel_schliessen; exit 1
+  fi
+done
+
+echo
+echo "${R}ACHTUNG: Folgende Laufwerke werden UNWIDERRUFLICH gelöscht:${N}"
+for d in "${DEVS[@]}"; do echo "   $d  $(lsblk -dno SIZE,MODEL,SERIAL "$d")"; done
+if [ -n "$SSD" ]; then
+  echo
+  echo "${Y}Hinweis zu SSDs/NVMe:${N} Wegen Wear-Leveling ist Überschreiben bei SSDs kein garantiert vollständiges"
+  echo "Löschen. Zusätzlich empfohlen: NVMe  'nvme format -s1 /dev/nvmeXn1'  bzw. SATA-SSD  Secure Erase (hdparm)."
+fi
+if [ -n "${SSH_CONNECTION:-}" ] && [ -z "${TMUX:-}" ]; then
+  echo
+  echo "${Y}Hinweis:${N} Du bist per SSH verbunden. Bricht die Verbindung ab, bricht auch das Löschen ab."
+  echo "Sicherer: erst 'tmux' starten und dann 'loeschen' darin ausführen."
+fi
+echo
+read -rp "Zum Bestätigen LOESCHEN eingeben: " OK
+[ "$OK" = LOESCHEN ] || { echo "Abgebrochen."; ziel_schliessen; exit 0; }
+
+mkdir -p "$PROT"
+echo
+echo "${C}Löschen läuft …${N}  Fortschritt wird jede Minute angezeigt. Protokoll: $PROT"
+nwipe --autonuke --nogui --method="$METHODE" --rounds="$RUNDEN" --verify=last \
+      --PDFreportpath="$PROT" "${DEVS[@]}" > "$PROT/nwipe.log" 2>&1 &
+NPID=$!
+tail -n +1 -f --pid=$NPID "$PROT/nwipe.log" &
+TPID=$!
+while kill -0 $NPID 2>/dev/null; do
+  sleep 60
+  kill -USR1 $NPID 2>/dev/null   # nwipe schreibt dann den aktuellen Stand ins Log
+done
+wait $NPID; RC=$?
+sleep 1; kill $TPID 2>/dev/null
+
+echo
+if [ $RC -eq 0 ]; then echo "${G}Löschen erfolgreich abgeschlossen.${N}"
+else echo "${R}nwipe meldet Fehler (Rückgabewert $RC) – siehe $PROT/nwipe.log${N}"; fi
+echo "Löschprotokolle:"
+if compgen -G "$PROT/*.pdf" > /dev/null; then ls -1 "$PROT"/*.pdf | sed 's/^/   /'; else echo "   (keine PDF erzeugt)"; fi
+ziel_abholhinweis "$PROT"
+ziel_schliessen
+exit $RC
+EOF
+
+# Befehl "belastung": Belastungstest mit Überwachung
+cat > $INC/usr/local/bin/belastung <<'EOF'
+#!/bin/bash
+# Belastungstest: CPU + RAM (stress-ng mit Prüfung) und Laufwerke (nur lesend, fio),
+# dabei Temperaturen, Speicherfehler (EDAC), iLO-Ereignisse (SEL) und Kernel-Meldungen überwachen.
+# Aufruf: belastung [minuten] [usb|/ordner]      Standard: 30 Minuten, Protokoll nach /root/reports
+export LC_ALL=C.UTF-8
+C=$'\e[1;36m'; G=$'\e[1;32m'; Y=$'\e[1;33m'; R=$'\e[1;31m'; N=$'\e[0m'
+[ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen."; exit 1; }
+# shellcheck source=/dev/null
+. /usr/local/lib/toolbox/ziel.sh
+
+MIN=30; ZIELARG=""
+for a in "$@"; do
+  case "$a" in
+    -h|--help) echo "Aufruf: belastung [minuten] [usb|/ordner]   (Standard: 30 Minuten)"; exit 0 ;;
+    *) if [[ "$a" =~ ^[0-9]+$ ]]; then MIN=$a; else ZIELARG=$a; fi ;;
+  esac
+done
+(( MIN >= 1 )) || MIN=1
+SEK=$((MIN * 60))
+
+HOST=$(hostname); TS=$(date +%Y-%m-%d_%H%M)
+SN=$(sed 's/ *$//; s/[^A-Za-z0-9_-]//g' /sys/class/dmi/id/product_serial 2>/dev/null)
+NAME="belastung-${HOST}${SN:+-$SN}-$TS"
+WORK=$(mktemp -d); LOG="$WORK/$NAME"; mkdir -p "$LOG"
+
+modprobe ipmi_devintf 2>/dev/null; timeout 15 modprobe ipmi_si 2>/dev/null
+IPMI=""; [ -e /dev/ipmi0 ] && command -v ipmitool >/dev/null && IPMI=1
+
+edac_sum()  { local f s=0; for f in /sys/devices/system/edac/mc/mc*/"$1"; do [ -r "$f" ] && s=$((s + $(cat "$f"))); done; echo $s; }
+sel_count() { if [ -n "$IPMI" ]; then ipmitool sel elist 2>/dev/null | wc -l; else echo 0; fi; }
+cpu_temp()  { sensors -u 2>/dev/null | awk '/temp[0-9]+_input/ {v=$2+0; if (v>m) m=v} END {printf "%d", m}'; }
+srv_temp()  { [ -n "$IPMI" ] || { echo 0; return; }
+              ipmitool sdr type Temperature 2>/dev/null | awk -F'|' '/degrees C/ {gsub(/[^0-9.]/, "", $5); v=$5+0; if (v>m) m=v} END {printf "%d", m}'; }
+mmss()      { printf '%02d:%02d' $(($1 / 60)) $(($1 % 60)); }
+
+# ---------- Ausgangswerte ----------
+CE0=$(edac_sum ce_count); UE0=$(edac_sum ue_count); SEL0=$(sel_count); DM0=$(dmesg | wc -l)
+mapfile -t LISTE < <(laufwerke)
+NPROC=$(nproc); VMW=$(( NPROC / 8 )); (( VMW < 1 )) && VMW=1; (( VMW > 4 )) && VMW=4
+
+echo
+echo "${C}BELASTUNGSTEST${N}  –  Dauer: $MIN Minuten  ·  $NPROC Threads  ·  ${#LISTE[@]} Laufwerk(e) lesend"
+echo "Abbrechen mit Strg+C. Laufwerke werden nur gelesen, es werden keine Daten verändert."
+echo
+
+PIDS=()
+ABGEBROCHEN=""
+aufraeumen() { ABGEBROCHEN=1; for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; }
+trap aufraeumen INT TERM
+
+stress-ng --cpu 0 --vm "$VMW" --vm-bytes "$((50 / VMW))%" --verify --timeout "${SEK}s" \
+          --metrics-brief --log-file "$LOG/stress-ng.txt" > /dev/null 2>&1 &
+SPID=$!; PIDS+=("$SPID")
+declare -A FIOPID
+for z in "${LISTE[@]}"; do
+  dev=${z%%$'\t'*}
+  fio --name=lesetest --filename="$dev" --readonly --rw=randread --bs=64k --iodepth=16 \
+      --ioengine=libaio --direct=1 --time_based --runtime="$SEK" \
+      --output="$LOG/fio-$(basename "$dev").txt" > /dev/null 2>&1 &
+  FIOPID[$dev]=$!; PIDS+=("$!")
+done
+
+# ---------- Überwachen ----------
+echo "zeit;cpu_max_c;server_max_c" > "$LOG/temperaturen.csv"
+MAXC=0; MAXS=0; START=$(date +%s)
+while kill -0 "$SPID" 2>/dev/null; do
+  T=$(( $(date +%s) - START ))
+  c=$(cpu_temp); s=$(srv_temp)
+  (( c > MAXC )) && MAXC=$c; (( s > MAXS )) && MAXS=$s
+  echo "$(mmss $T);$c;$s" >> "$LOG/temperaturen.csv"
+  printf '\r  %s / %s   CPU %3d°C (max %3d°C)   Server-Sensoren %3d°C (max %3d°C)   ' \
+         "$(mmss $T)" "$(mmss $SEK)" "$c" "$MAXC" "$s" "$MAXS"
+  sleep 15
+done
+echo
+
+wait "$SPID"; SRC=$?
+FIOFEHLER=()
+for dev in "${!FIOPID[@]}"; do
+  wait "${FIOPID[$dev]}"; rc=$?
+  if [ -z "$ABGEBROCHEN" ] && { [ $rc -ne 0 ] || grep -qE 'err= *[1-9]' "$LOG/fio-$(basename "$dev").txt"; }; then FIOFEHLER+=("$dev"); fi
+done
+trap - INT TERM
+
+# ---------- Auswerten ----------
+CE=$(( $(edac_sum ce_count) - CE0 )); UE=$(( $(edac_sum ue_count) - UE0 ))
+SELNEU=$(( $(sel_count) - SEL0 ))
+[ -n "$IPMI" ] && [ "$SELNEU" -gt 0 ] && ipmitool sel elist 2>/dev/null | tail -n "$SELNEU" > "$LOG/ilo-ereignisse-neu.txt"
+dmesg | tail -n +"$((DM0 + 1))" | grep -iE 'mce|machine check|hardware error|edac|i/o error|blk_update_request|critical temperature|thermal|throttl' > "$LOG/kernel-meldungen.txt"
+
+FEHLER=(); WARN=()
+[ -n "$ABGEBROCHEN" ] && FEHLER+=("Test wurde abgebrochen")
+[ -z "$ABGEBROCHEN" ] && [ "$SRC" -ne 0 ] && FEHLER+=("stress-ng meldet Fehler (Rückgabewert $SRC, siehe stress-ng.txt)")
+for d in "${FIOFEHLER[@]}"; do FEHLER+=("Lesefehler auf $d (siehe fio-$(basename "$d").txt)"); done
+(( UE > 0 )) && FEHLER+=("$UE nicht korrigierbare Speicherfehler (EDAC)")
+(( CE > 0 )) && WARN+=("$CE korrigierbare Speicherfehler (EDAC) – RAM-Modul beobachten")
+grep -qiE 'mce|machine check|hardware error|i/o error|blk_update_request' "$LOG/kernel-meldungen.txt" && FEHLER+=("Hardware-Fehler im Kernel-Log (siehe kernel-meldungen.txt)")
+grep -qiE 'critical temperature|throttl' "$LOG/kernel-meldungen.txt" && WARN+=("Überhitzung/Drosselung im Kernel-Log")
+(( SELNEU > 0 )) && WARN+=("$SELNEU neue Einträge im iLO-Ereignisprotokoll (siehe ilo-ereignisse-neu.txt)")
+(( MAXC >= 95 )) && WARN+=("CPU-Temperatur erreichte $MAXC °C")
+
+{
+  echo "Belastungstest $NAME"
+  echo "Dauer: $MIN Minuten · Threads: $NPROC · Laufwerke (lesend): ${#LISTE[@]}"
+  grad() { if [ "$1" -gt 0 ]; then echo "$1 °C"; else echo "nicht messbar"; fi; }
+  echo "Max. Temperatur CPU: $(grad "$MAXC") · Server-Sensoren: $(grad "$MAXS")"
+  echo "Speicherfehler korrigierbar: $CE · nicht korrigierbar: $UE · neue iLO-Ereignisse: $SELNEU"
+  echo
+  if [ ${#FEHLER[@]} -eq 0 ]; then echo "ERGEBNIS: BESTANDEN"; else echo "ERGEBNIS: FEHLER"; fi
+  for f in "${FEHLER[@]}"; do echo "  FEHLER:   $f"; done
+  for w in "${WARN[@]}";   do echo "  WARNUNG:  $w"; done
+} > "$LOG/zusammenfassung.txt"
+
+echo
+if [ ${#FEHLER[@]} -eq 0 ]; then
+  echo "${G}╔══════════════════════════════╗${N}"
+  echo "${G}║   ERGEBNIS:  BESTANDEN       ║${N}"
+  echo "${G}╚══════════════════════════════╝${N}"
+else
+  echo "${R}╔══════════════════════════════╗${N}"
+  echo "${R}║   ERGEBNIS:  FEHLER          ║${N}"
+  echo "${R}╚══════════════════════════════╝${N}"
+fi
+tail -n +3 "$LOG/zusammenfassung.txt" | grep -v '^ERGEBNIS' | sed -e "s/FEHLER:/${R}FEHLER:${N}/" -e "s/WARNUNG:/${Y}WARNUNG:${N}/"
+
+ziel_oeffnen "$ZIELARG" || exit 1
+cp -r "$LOG" "$ZIEL/"
+echo
+echo "Protokoll: $ZIEL/$NAME/"
+ziel_abholhinweis "$ZIEL/$NAME"
+ziel_schliessen
+rm -rf "$WORK"
+[ ${#FEHLER[@]} -eq 0 ]
 EOF
 
 # Fallback: feste IP setzen, wenn DHCP nicht antwortet
@@ -531,7 +864,8 @@ set -e
 echo 'root:${ROOT_HASH}' | chpasswd -e
 if [ -f /root/.ssh/authorized_keys ]; then chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; fi
 rm -f /etc/ssh/ssh_host_*
-chmod 755 /usr/local/bin/info /usr/local/bin/hilfe /usr/local/bin/report /usr/local/sbin/live-bmc-detect /usr/local/sbin/live-fallback-ip
+chmod 755 /usr/local/bin/* /usr/local/sbin/*
+chmod 644 /usr/local/lib/toolbox/*
 if [ -f /etc/live-info/root-password ]; then chmod 600 /etc/live-info/root-password; fi
 rm -f /etc/update-motd.d/10-uname
 systemctl enable systemd-networkd systemd-resolved ssh ssh-hostkeys lldpd live-bmc-detect live-fallback-ip
@@ -559,6 +893,25 @@ apt-get update || true
 for p in ssacli ssaducli hponcfg; do
   apt-get install -y \$p || echo "WARNUNG: HPE-Paket \$p nicht installiert."
 done
+# storcli/storcli2: Das Installationsskript der HPE-Pakete ist fehlerhaft (rm ohne -f bricht ab).
+# Die Pakete enthalten nur fertige Programme unter /opt/MegaRAID – daher direkt entpacken.
+DL=\$(mktemp -d)
+for p in storcli storcli2; do
+  if (cd "\$DL" && apt-get download \$p) && dpkg-deb -x "\$DL"/\${p}_*.deb /; then
+    echo "HPE-Paket \$p entpackt."
+  else
+    echo "WARNUNG: HPE-Paket \$p nicht installiert."
+  fi
+done
+rm -rf "\$DL"
+# Falls ein HPE-Paket trotzdem halb installiert ist: entfernen, damit der weitere Bau nicht scheitert
+for p in \$(dpkg -l | awk '/^.[^i] / && \$2 ~ /^(ssacli|ssaducli|hponcfg|storcli2?)\$/ {print \$2}'); do
+  echo "WARNUNG: entferne halb installiertes Paket \$p"
+  dpkg --remove --force-remove-reinstreq \$p || true
+done
+# StorCLI (HPE MR-Controller) in den Suchpfad legen
+[ -x /opt/MegaRAID/storcli/storcli64 ] && ln -sf /opt/MegaRAID/storcli/storcli64 /usr/local/sbin/storcli64
+[ -x /opt/MegaRAID/storcli2/storcli2 ] && ln -sf /opt/MegaRAID/storcli2/storcli2 /usr/local/sbin/storcli2
 # Repo wieder entfernen, damit apt im Live-System nicht hängt, falls offline
 rm -f /etc/apt/sources.list.d/hpe-mcp.list
 apt-get update || true

@@ -2,6 +2,20 @@
 
 Alle nennenswerten Änderungen an der Portable HPE Toolbox. Die Version steht in der Datei `VERSION` und wird in der Start-Übersicht des Live-Systems angezeigt.
 
+## [1.2.0] – 2026-12-05
+
+### Neu
+- **HPE-MR-Controller (Gen10 Plus/Gen11):** `storcli` und `storcli2` werden aus dem HPE-Repository eingebaut und liegen als `storcli64`/`storcli2` im Suchpfad. `report` sammelt deren Controller-, Laufwerks- und Ereignisdaten.
+- **Befehl `loeschen`:** Laufwerke mit `nwipe` löschen, mit Auswahl per Nummer, Bestätigung durch Eingabe von „LOESCHEN“ und **PDF-Löschprotokoll** pro Laufwerk. Die Standardmethode `prng` entspricht NIST 800-88 „Clear“. Live-Medium und Ziel-Stick werden nie angeboten.
+- **Befehl `belastung`:** Belastungstest für CPU und RAM (stress-ng mit Prüfung) und lesender Laufwerkstest (fio). Überwacht werden Temperaturen, EDAC-Speicherfehler, iLO-Ereignisprotokoll und Kernel-Meldungen. Ergebnis: BESTANDEN oder FEHLER.
+- **Englisches README** (`README.en.md`).
+- **Ventoy-Abschnitt** in der Dokumentation. Das Live-Medium wird jetzt auch unter Ventoy und `findiso` erkannt.
+- **Workaround für HPE `storcli`-Paket:** Dessen Installationsskript bricht ab. StorCLI wird deshalb direkt entpackt, und halb installierte HPE-Pakete werden entfernt, damit der Bau nie daran scheitert.
+
+### Geändert
+- `report`, `loeschen` und `belastung` nutzen gemeinsame Funktionen (`/usr/local/lib/toolbox/ziel.sh`) für Ziel, USB-Stick und Laufwerkserkennung.
+- Die GitHub Action prüft auch die gemeinsame Bibliothek.
+
 ## [1.1.0] – 2026-12-05
 
 ### Neu
