@@ -1,0 +1,11 @@
+# Fertige ISOs und Build-Ausgaben
+ausgabe/*
+!ausgabe/.gitkeep
+*.iso
+
+# Hersteller-Pakete (Lizenz) nicht mitversionieren
+extra-debs/*.deb
+
+# Temporaeres
+*.log
+*.env

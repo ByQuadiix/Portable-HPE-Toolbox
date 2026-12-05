@@ -1,0 +1,8 @@
+﻿Hier eigene .deb-Pakete ablegen. Sie werden beim Bau automatisch in die ISO eingebaut.
+
+Beispiele (beim Hersteller herunterladen, ZIP entpacken, nur die .deb hierher kopieren):
+  - Broadcom StorCLI (LSI/MegaRAID, HPE MR-Controller):  storcli_*.deb
+  - Dell PERC CLI:                                        perccli_*.deb
+  - HPE RESTful Interface Tool (iLO):                     ilorest_*.deb
+
+Es muessen .deb-Dateien fuer amd64 (64 Bit) bzw. "all" sein - keine .rpm.
