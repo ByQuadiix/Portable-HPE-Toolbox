@@ -112,7 +112,7 @@ $debs | ForEach-Object { Write-Host "      - $($_.Name)" }
 $shWsl = WslPfad $BuildSh
 $liveWsl = WslPfad (Join-Path $Root "live")
 # (keine doppelten Anführungszeichen im Befehl: Windows PowerShell 5.1 würde sie beim Aufruf von wsl.exe entfernen)
-Invoke-Wsl bash -c "rm -rf /root/iso-builder && mkdir -p /root/iso-builder && tr -d '\r' < '$shWsl' > /root/iso-builder/build-iso.sh && chmod +x /root/iso-builder/build-iso.sh && cp -r '$liveWsl' /root/iso-builder/live && sed -i 's/\r$//' /root/iso-builder/live/*"
+Invoke-Wsl bash -c "rm -rf /root/iso-builder && mkdir -p /root/iso-builder && tr -d '\r' < '$shWsl' > /root/iso-builder/build-iso.sh && chmod +x /root/iso-builder/build-iso.sh && mkdir -p /root/iso-builder/live && cp '$liveWsl'/*.py /root/iso-builder/live/ && sed -i 's/\r$//' /root/iso-builder/live/*.py"
 if ($LASTEXITCODE -ne 0) { Fehler "build-iso.sh bzw. der Ordner 'live' konnten nicht nach WSL kopiert werden." }
 
 $keyWsl = ""

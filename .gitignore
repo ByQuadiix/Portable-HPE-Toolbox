@@ -12,3 +12,7 @@ extra-debs/*.deb
 
 # Lokale Einstellungen mit Passwort – niemals committen
 einstellungen.local.ps1
+
+# Python-Zwischendateien
+__pycache__/
+*.pyc
