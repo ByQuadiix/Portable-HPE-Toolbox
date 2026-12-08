@@ -49,6 +49,9 @@ if ($null -eq $FallbackIP)        { $FallbackIP = "" }
 if ($null -eq $FallbackGateway)   { $FallbackGateway = "" }
 if ($null -eq $FallbackDns)       { $FallbackDns = "" }
 if ($null -eq $FallbackWartezeit) { $FallbackWartezeit = 30 }
+if ($null -eq $NtpServer)         { $NtpServer = "" }
+if ($null -eq $WebPanel)          { $WebPanel = $true }
+if ($null -eq $WebPanelPort)      { $WebPanelPort = 443 }
 
 # ---------- Einstellungen prüfen ----------
 if (-not (Test-Path $BuildSh)) { Fehler "build-iso.sh fehlt im Ordner $Root" }
@@ -57,6 +60,8 @@ if ($Hostname -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$') { Fehler "Ungültiger
 if ($SshPublicKey -and -not (Test-Path $SshPublicKey)) { Fehler "SSH-Key-Datei nicht gefunden: $SshPublicKey" }
 if ($FallbackIP -and $FallbackIP -notmatch '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$') { Fehler "FallbackIP '$FallbackIP' muss mit Netzmaske angegeben werden, z.B. 192.168.1.250/24" }
 if ($FallbackWartezeit -notmatch '^\d+$') { Fehler "FallbackWartezeit muss eine Zahl (Sekunden) sein." }
+if ("$WebPanelPort" -notmatch '^\d+$' -or [int]$WebPanelPort -lt 1 -or [int]$WebPanelPort -gt 65535) { Fehler "WebPanelPort muss zwischen 1 und 65535 liegen." }
+if (-not (Test-Path (Join-Path $Root "live\panel.py"))) { Fehler "live\panel.py fehlt im Ordner $Root" }
 New-Item -ItemType Directory -Force -Path $DebDir, $OutDir | Out-Null
 
 # ---------- 1. WSL vorhanden? ----------
@@ -105,8 +110,10 @@ $debs | ForEach-Object { Write-Host "      - $($_.Name)" }
 
 # build-iso.sh ins Linux-Dateisystem kopieren (Windows-Zeilenumbrüche entfernen)
 $shWsl = WslPfad $BuildSh
-Invoke-Wsl bash -c "mkdir -p /root/iso-builder && tr -d '\r' < '$shWsl' > /root/iso-builder/build-iso.sh && chmod +x /root/iso-builder/build-iso.sh"
-if ($LASTEXITCODE -ne 0) { Fehler "build-iso.sh konnte nicht nach WSL kopiert werden." }
+$liveWsl = WslPfad (Join-Path $Root "live")
+# (keine doppelten Anführungszeichen im Befehl: Windows PowerShell 5.1 würde sie beim Aufruf von wsl.exe entfernen)
+Invoke-Wsl bash -c "rm -rf /root/iso-builder && mkdir -p /root/iso-builder && tr -d '\r' < '$shWsl' > /root/iso-builder/build-iso.sh && chmod +x /root/iso-builder/build-iso.sh && cp -r '$liveWsl' /root/iso-builder/live && sed -i 's/\r$//' /root/iso-builder/live/*"
+if ($LASTEXITCODE -ne 0) { Fehler "build-iso.sh bzw. der Ordner 'live' konnten nicht nach WSL kopiert werden." }
 
 $keyWsl = ""
 if ($SshPublicKey) { $keyWsl = WslPfad (Resolve-Path $SshPublicKey).Path }
@@ -128,6 +135,9 @@ $einstellungen = @(
     "FALLBACK_DNS=$(Q $FallbackDns)"
     "FALLBACK_WAIT=$(Q $FallbackWartezeit)"
     "TOOLBOX_VERSION=$(Q $Version)"
+    "NTP_SERVER=$(Q $NtpServer)"
+    "WEBPANEL=$(JaNein $WebPanel)"
+    "WEBPANEL_PORT=$(Q $WebPanelPort)"
     "EXTRA_DEBS_DIR=$(Q (WslPfad $DebDir))"
     "OUTPUT_DIR=$(Q (WslPfad $OutDir))"
     "COPY_TO_WINDOWS=no"

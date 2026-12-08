@@ -19,6 +19,11 @@ $FallbackIP        = ""                  # feste IP, falls kein DHCP antwortet, 
 $FallbackGateway   = ""                  # z.B. "192.168.1.1"
 $FallbackDns       = ""                  # z.B. "192.168.1.1"
 $FallbackWartezeit = 30                  # Sekunden, die auf DHCP gewartet wird
+$NtpServer         = ""                  # eigener Zeitserver, z.B. "ntp.firma.local" (leer = Debian-Pool / per DHCP)
+
+# ---------- Web-Panel ----------
+$WebPanel          = $true               # Web-Panel (HTTPS, Anmeldung mit Root-Passwort) beim Start
+$WebPanelPort      = 443                 # Port, z.B. 8443 wenn 443 nicht gewünscht
 
 # ---------- Inhalt ----------
 $HpeTools          = $true               # HPE ssacli / ssaducli / hponcfg einbauen

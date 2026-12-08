@@ -2,6 +2,19 @@
 
 Alle nennenswerten Änderungen an der Portable HPE Toolbox. Die Version steht in der Datei `VERSION` und wird in der Start-Übersicht des Live-Systems angezeigt.
 
+## [1.3.0] – 2026-12-08
+
+### Neu
+- **Web-Panel** (`live/panel.py`): HTTPS-Oberfläche mit Anmeldung über das Root-Passwort. Reiter Übersicht, Netzwerk, Laufwerke/SMART, RAID, iLO, Aufgaben, Löschen, Berichte und System. Gefährliche Aktionen verlangen das Passwort erneut. Startet automatisch (abschaltbar mit `$WebPanel`, Port über `$WebPanelPort`).
+- **Befehl `ilo`:** iLO lokal ohne iLO-Passwort verwalten: Status, Passwort setzen, Admin-Benutzer anlegen, feste IP bzw. DHCP, iLO-Neustart, Ereignisprotokoll.
+- **Befehl `teilen`:** Berichte im Browser abholen (über das Web-Panel oder einen einfachen Webserver).
+- **Zeitsynchronisation** mit `systemd-timesyncd`, optional eigener Zeitserver (`$NtpServer`). Die Übersicht zeigt Uhrzeit und Sync-Status.
+- `loeschen --geraete … --ja` für den Aufruf ohne Rückfrage (vom Web-Panel genutzt).
+
+### Geändert
+- Der Windows-Builder kopiert zusätzlich den Ordner `live/` nach WSL.
+- Die GitHub Action prüft das Web-Panel (Syntax, Pyflakes, Starttest: Anmeldeseite erreichbar, API ohne Anmeldung gesperrt).
+
 ## [1.2.0] – 2026-12-05
 
 ### Neu

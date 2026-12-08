@@ -25,6 +25,9 @@ if [ -n "${1:-}" ] && [ -f "$1" ]; then . "$1"; fi
 : "${FALLBACK_GW:=}"                   # Gateway für die Fallback-IP
 : "${FALLBACK_DNS:=}"                  # DNS für die Fallback-IP
 : "${FALLBACK_WAIT:=30}"               # Sekunden Wartezeit auf DHCP
+: "${NTP_SERVER:=}"                    # eigener Zeitserver (leer = Debian-Pool bzw. per DHCP)
+: "${WEBPANEL:=yes}"                   # Web-Panel (HTTPS, Anmeldung mit Root-Passwort) beim Start
+: "${WEBPANEL_PORT:=443}"              # Port des Web-Panels
 : "${HPE_TOOLS:=yes}"                  # HPE ssacli / ssaducli / hponcfg aus dem HPE-Repo
 : "${EXTRA_PACKAGES:=}"                # weitere Debian-Pakete, durch Leerzeichen getrennt
 : "${EXTRA_DEBS_DIR:=$SCRIPT_DIR/extra-debs}"  # eigene .deb-Dateien (storcli, perccli, ilorest ...)
@@ -72,7 +75,8 @@ PL=config/package-lists
 
 # ---------- Pakete (nach Themen, gerne anpassen) ----------
 cat > $PL/10-basis.list.chroot <<'EOF'
-openssh-server openssh-client systemd-resolved
+openssh-server openssh-client systemd-resolved systemd-timesyncd
+python3 openssl
 locales keyboard-configuration console-setup bash-completion
 curl wget ca-certificates gnupg
 vim nano less mc tmux screen htop btop ncdu tree jq
@@ -177,6 +181,30 @@ echo "$TOOLBOX_VERSION" > $INC/etc/live-info/version
   printf 'FALLBACK_DNS=%q\n'  "$FALLBACK_DNS"
   printf 'FALLBACK_WAIT=%q\n' "$FALLBACK_WAIT"
 } > $INC/etc/live-info/fallback.conf
+printf 'WEBPANEL=%q\nWEBPANEL_PORT=%q\n' "$WEBPANEL" "$WEBPANEL_PORT" > $INC/etc/live-info/panel.conf
+
+# Zeitsynchronisation (wichtig für Zeitstempel in Lösch- und Testprotokollen)
+if [ -n "$NTP_SERVER" ]; then
+  mkdir -p $INC/etc/systemd/timesyncd.conf.d
+  printf '[Time]\nNTP=%s\n' "$NTP_SERVER" > $INC/etc/systemd/timesyncd.conf.d/toolbox.conf
+fi
+
+# Web-Panel
+mkdir -p $INC/usr/local/lib/toolbox
+cp "$SCRIPT_DIR/live/panel.py" $INC/usr/local/lib/toolbox/panel.py
+cat > $INC/etc/systemd/system/toolbox-panel.service <<'EOF'
+[Unit]
+Description=Portable HPE Toolbox Web-Panel (HTTPS)
+After=network.target live-bmc-detect.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/toolbox/panel.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
 if [ -n "$ROOT_PW_PLAIN" ]; then printf '%s\n' "$ROOT_PW_PLAIN" > $INC/etc/live-info/root-password; fi
 unset ROOT_PW_PLAIN
 
@@ -229,6 +257,10 @@ section "ZUGANG"
 row "Benutzer" "root"
 row "Passwort" "$PW" "$PWC"
 row "SSH" "ssh root@${MAINIP:-<IP-Adresse>}" "$G"
+if systemctl is-active -q toolbox-panel 2>/dev/null; then
+  PP=$(. /etc/live-info/panel.conf 2>/dev/null; echo "${WEBPANEL_PORT:-443}"); [ "$PP" = 443 ] && PP="" || PP=":$PP"
+  row "Web-Panel" "https://${MAINIP:-<IP-Adresse>}$PP   (Anmeldung: root)" "$G"
+fi
 [ -s /root/.ssh/authorized_keys ] && row "SSH-Keys" "$(grep -c . /root/.ssh/authorized_keys) Key(s) hinterlegt"
 
 section "NETZWERK"
@@ -239,6 +271,11 @@ elif [ -n "$FALLBACK" ]; then row "IP-Adresse" "$(cut -d' ' -f2 /run/live-info/f
 else row "IP-Adresse" "keine – kein DHCP-Server oder kein Kabel?" "$R"; fi
 row "Gateway" "${GW:--}"
 row "DNS-Server" "${DNS:--}"
+if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then
+  row "Uhrzeit" "$(date '+%d.%m.%Y %H:%M %Z')  (per NTP synchronisiert)" "$G"
+else
+  row "Uhrzeit" "$(date '+%d.%m.%Y %H:%M %Z')  (nicht synchronisiert – Server-Uhr)" "$Y"
+fi
 for d in /sys/class/net/*; do
   n=${d##*/}; [ -e "$d/device" ] || continue
   st=$(cat "$d/operstate" 2>/dev/null)
@@ -302,6 +339,10 @@ ${C}  TOOLBOX-BEFEHLE${N}   (Ziel jeweils: leer = /root/reports, usb = eingestec
   ${Y}belastung${N}     [min] [usb]    Belastungstest CPU/RAM/Laufwerke mit Ergebnis (Standard 30 min)
   ${Y}loeschen${N}      [usb]          Laufwerke sicher löschen + PDF-Löschprotokoll (nwipe)
                 [--methode zero|prng|dodshort|dod|gutmann]   Details: loeschen --help
+  ${Y}ilo${N}           [status]       iLO-IP, Firmware, Benutzer – ohne iLO-Passwort (lokal)
+                passwort BENUTZER · benutzer NAME · ip IP/MASKE GATEWAY · dhcp · neustart · log
+  ${Y}teilen${N}                       Berichte im Browser abholen (Web-Panel oder einfacher Webserver)
+  ${Y}Web-Panel${N}     https://<IP>   System, Netzwerk, Laufwerke, RAID, iLO, Aufgaben, Berichte
 
 TXT
 EOF
@@ -535,11 +576,13 @@ Aufruf: loeschen [usb|/ordner] [--methode M] [--runden N]
 TXT
 }
 
-ZIELARG=""; METHODE=prng; RUNDEN=1
+ZIELARG=""; METHODE=prng; RUNDEN=1; GERAETE=""; JA=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --methode) METHODE="${2:-}"; shift 2 ;;
     --runden)  RUNDEN="${2:-}"; shift 2 ;;
+    --geraete) GERAETE="${2:-}"; shift 2 ;;   # z.B. /dev/sda,/dev/sdb (für das Web-Panel)
+    --ja)      JA=1; shift ;;                 # keine Rückfrage (nur zusammen mit --geraete)
     -h|--help) hilfe; exit 0 ;;
     *) ZIELARG="$1"; shift ;;
   esac
@@ -571,7 +614,20 @@ if lspci 2>/dev/null | grep -qiE 'smart array|megaraid|raid bus'; then
   echo "         physischer Platte den Controller vorher in den HBA-Modus schalten bzw. Arrays auflösen."
   echo
 fi
-read -rp "Nummern der zu löschenden Laufwerke (z.B. \"1 3\" oder \"alle\", leer = Abbruch): " AUSWAHL
+if [ -n "$GERAETE" ]; then
+  # Geräte vorgegeben: in Nummern der angebotenen Liste umsetzen (nicht angebotene werden abgelehnt)
+  AUSWAHL=""
+  for g in ${GERAETE//,/ }; do
+    nr=""
+    for i in "${!LISTE[@]}"; do [ "${LISTE[$i]%%$'\t'*}" = "$g" ] && nr=$((i+1)); done
+    [ -n "$nr" ] || { echo "${R}$g ist nicht löschbar oder unbekannt.${N}"; ziel_schliessen; exit 1; }
+    AUSWAHL="$AUSWAHL $nr"
+  done
+  echo "Ausgewählt: $GERAETE"
+else
+  [ -z "$JA" ] || { echo "--ja geht nur zusammen mit --geraete."; ziel_schliessen; exit 1; }
+  read -rp "Nummern der zu löschenden Laufwerke (z.B. \"1 3\" oder \"alle\", leer = Abbruch): " AUSWAHL
+fi
 [ -n "$AUSWAHL" ] || { echo "Abgebrochen."; ziel_schliessen; exit 0; }
 DEVS=(); SSD=""
 if [ "$AUSWAHL" = alle ]; then AUSWAHL=$(seq 1 ${#LISTE[@]} | tr '\n' ' '); fi
@@ -602,8 +658,12 @@ if [ -n "${SSH_CONNECTION:-}" ] && [ -z "${TMUX:-}" ]; then
   echo "Sicherer: erst 'tmux' starten und dann 'loeschen' darin ausführen."
 fi
 echo
-read -rp "Zum Bestätigen LOESCHEN eingeben: " OK
-[ "$OK" = LOESCHEN ] || { echo "Abgebrochen."; ziel_schliessen; exit 0; }
+if [ -n "$JA" ]; then
+  echo "Bestätigung liegt vor (--ja)."
+else
+  read -rp "Zum Bestätigen LOESCHEN eingeben: " OK
+  [ "$OK" = LOESCHEN ] || { echo "Abgebrochen."; ziel_schliessen; exit 0; }
+fi
 
 mkdir -p "$PROT"
 echo
@@ -704,7 +764,8 @@ while kill -0 "$SPID" 2>/dev/null; do
   echo "$(mmss $T);$c;$s" >> "$LOG/temperaturen.csv"
   printf '\r  %s / %s   CPU %3d°C (max %3d°C)   Server-Sensoren %3d°C (max %3d°C)   ' \
          "$(mmss $T)" "$(mmss $SEK)" "$c" "$MAXC" "$s" "$MAXS"
-  sleep 15
+  sleep 15 & wait $! 2>/dev/null   # so unterbricht Strg+C sofort
+  [ -n "$ABGEBROCHEN" ] && break
 done
 echo
 
@@ -765,6 +826,139 @@ ziel_abholhinweis "$ZIEL/$NAME"
 ziel_schliessen
 rm -rf "$WORK"
 [ ${#FEHLER[@]} -eq 0 ]
+EOF
+
+# Befehl "ilo": iLO lokal verwalten – ohne iLO-Passwort (hponcfg/ipmitool über die Host-Schnittstelle)
+cat > $INC/usr/local/bin/ilo <<'EOF'
+#!/bin/bash
+# iLO lokal verwalten. Lokal über hponcfg wird KEIN iLO-Passwort benötigt (root auf dem Server genügt).
+# Aufruf: ilo [status|passwort BENUTZER|benutzer NAME|ip IP/MASKE GATEWAY [DNS]|dhcp|neustart|log [N]] [--ja]
+# Neue Passwörter: Abfrage oder Umgebungsvariable ILO_NEUES_PASSWORT (für das Web-Panel).
+export LC_ALL=C.UTF-8
+C=$'\e[1;36m'; G=$'\e[1;32m'; R=$'\e[1;31m'; N=$'\e[0m'
+[ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen."; exit 1; }
+
+JA=""; ARGS=()
+for a in "$@"; do if [ "$a" = --ja ]; then JA=1; else ARGS+=("$a"); fi; done
+set -- "${ARGS[@]}"
+
+hilfe() {
+  cat <<TXT
+Aufruf: ilo [Befehl] [--ja]
+
+  status                       iLO-Firmware, Netzwerk und Benutzer anzeigen (Standard)
+  passwort BENUTZER            Passwort eines iLO-Benutzers neu setzen (z.B. Administrator)
+  benutzer NAME                neuen iLO-Benutzer mit Administratorrechten anlegen
+  ip IP/MASKE GATEWAY [DNS]    feste iLO-IP setzen, z.B.: ilo ip 192.168.1.20/24 192.168.1.1
+  dhcp                         iLO-IP per DHCP beziehen
+  neustart                     iLO neu starten (der Server läuft weiter)
+  log [N]                      die letzten N Einträge des Ereignisprotokolls (Standard 30)
+
+  --ja                         ohne Rückfrage ausführen
+Änderungen laufen lokal über hponcfg und brauchen kein iLO-Passwort.
+TXT
+}
+
+ipmi_laden() { modprobe ipmi_devintf 2>/dev/null; timeout 15 modprobe ipmi_si 2>/dev/null; [ -e /dev/ipmi0 ]; }
+kanal() { local k; k=$(grep -o 'IPMI-Kanal [0-9]*' /run/live-info/bmc 2>/dev/null | grep -o '[0-9]*$'); echo "${k:-2}"; }
+xml() { local s="$1"; s=${s//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; s=${s//\"/&quot;}; printf '%s' "$s"; }
+ribcl() {
+  command -v hponcfg >/dev/null || { echo "${R}hponcfg ist nicht installiert (kein HPE-Server oder HPE-Tools abgeschaltet).${N}"; return 1; }
+  local f rc; f=$(mktemp); chmod 600 "$f"
+  printf '<RIBCL VERSION="2.0">\n<LOGIN USER_LOGIN="lokal" PASSWORD="lokal">\n%s\n</LOGIN>\n</RIBCL>\n' "$1" > "$f"
+  hponcfg -f "$f"; rc=$?
+  rm -f "$f"; return $rc
+}
+bestaetigen() { [ -n "$JA" ] && return 0; local a; read -rp "$1 Fortfahren? [j/N] " a; [[ "$a" =~ ^[jJyY]$ ]]; }
+passwort_holen() {
+  if [ -n "${ILO_NEUES_PASSWORT:-}" ]; then PW=$ILO_NEUES_PASSWORT
+  else
+    local pw2; read -rsp "Neues iLO-Passwort: " PW; echo; read -rsp "Wiederholen: " pw2; echo
+    [ "$PW" = "$pw2" ] || { echo "Passwörter sind ungleich."; exit 1; }
+  fi
+  [ ${#PW} -ge 8 ] || { echo "Das iLO-Passwort muss mindestens 8 Zeichen haben."; exit 1; }
+}
+maske() { local b=$1 m="" i; for i in 1 2 3 4; do if (( b >= 8 )); then m+="255"; b=$((b - 8)); else m+="$((256 - 2 ** (8 - b)))"; b=0; fi; [ $i -lt 4 ] && m+="."; done; echo "$m"; }
+ip_ok() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; }
+name_ok() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,39}$ ]] || { echo "Ungültiger Benutzername (erlaubt: A-Z a-z 0-9 . _ -, max. 39 Zeichen)."; exit 1; }; }
+
+case "${1:-status}" in
+  status)
+    echo; echo "${C}iLO-STATUS${N}"
+    if ! ipmi_laden; then echo "Keine IPMI-Schnittstelle gefunden – vermutlich kein iLO/BMC vorhanden."; exit 1; fi
+    K=$(kanal)
+    ipmitool mc info 2>/dev/null | grep -E 'Manufacturer Name|Product Name|Firmware Revision' | sed 's/^/  /'
+    echo; echo "${C}Netzwerk (IPMI-Kanal $K)${N}"
+    ipmitool lan print "$K" 2>/dev/null | grep -E '^(IP Address Source|IP Address|Subnet Mask|MAC Address|Default Gateway IP)' | sed 's/^/  /'
+    echo; echo "${C}Benutzer${N}"
+    ipmitool user list "$K" 2>/dev/null | awk 'NR==1 || $2 != "" && $2 !~ /^(true|false)$/' | sed 's/^/  /'
+    echo; echo "Ändern: ilo passwort BENUTZER · ilo benutzer NAME · ilo ip … · ilo dhcp · ilo neustart  (ilo --help)"
+    ;;
+  passwort)
+    U="${2:-}"; [ -n "$U" ] || { echo "Aufruf: ilo passwort BENUTZER"; exit 1; }; name_ok "$U"
+    passwort_holen
+    bestaetigen "Das Passwort des iLO-Benutzers '$U' wird geändert." || { echo "Abgebrochen."; exit 0; }
+    ribcl "<USER_INFO MODE=\"write\"><MOD_USER USER_LOGIN=\"$(xml "$U")\"><PASSWORD value=\"$(xml "$PW")\"/></MOD_USER></USER_INFO>" \
+      && echo "${G}Passwort für '$U' gesetzt.${N}"
+    ;;
+  benutzer)
+    U="${2:-}"; [ -n "$U" ] || { echo "Aufruf: ilo benutzer NAME"; exit 1; }; name_ok "$U"
+    passwort_holen
+    bestaetigen "Neuer iLO-Benutzer '$U' mit Administratorrechten wird angelegt." || { echo "Abgebrochen."; exit 0; }
+    ribcl "<USER_INFO MODE=\"write\"><ADD_USER USER_NAME=\"$(xml "$U")\" USER_LOGIN=\"$(xml "$U")\" PASSWORD=\"$(xml "$PW")\"><ADMIN_PRIV value=\"Y\"/><REMOTE_CONS_PRIV value=\"Y\"/><RESET_SERVER_PRIV value=\"Y\"/><VIRTUAL_MEDIA_PRIV value=\"Y\"/><CONFIG_ILO_PRIV value=\"Y\"/></ADD_USER></USER_INFO>" \
+      && echo "${G}Benutzer '$U' angelegt.${N}"
+    ;;
+  ip)
+    CIDR="${2:-}"; GW="${3:-}"; DNS="${4:-}"
+    [[ "$CIDR" =~ ^(([0-9]{1,3}\.){3}[0-9]{1,3})/([0-9]{1,2})$ ]] && ip_ok "$GW" || { echo "Aufruf: ilo ip IP/MASKE GATEWAY [DNS]   z.B. ilo ip 192.168.1.20/24 192.168.1.1"; exit 1; }
+    IP=${BASH_REMATCH[1]}; MASKE=$(maske "${BASH_REMATCH[3]}")
+    [ -z "$DNS" ] || ip_ok "$DNS" || { echo "Ungültiger DNS-Server: $DNS"; exit 1; }
+    bestaetigen "iLO bekommt die feste IP $IP / $MASKE, Gateway $GW${DNS:+, DNS $DNS}. Das iLO startet dabei neu." || { echo "Abgebrochen."; exit 0; }
+    D=""; [ -n "$DNS" ] && D="<PRIM_DNS_SERVER value=\"$DNS\"/>"
+    ribcl "<RIB_INFO MODE=\"write\"><MOD_NETWORK_SETTINGS><DHCP_ENABLE value=\"N\"/><DHCP_GATEWAY value=\"N\"/><DHCP_DNS_SERVER value=\"N\"/><DHCP_STATIC_ROUTE value=\"N\"/><DHCP_WINS_SERVER value=\"N\"/><IP_ADDRESS value=\"$IP\"/><SUBNET_MASK value=\"$MASKE\"/><GATEWAY_IP_ADDRESS value=\"$GW\"/>$D</MOD_NETWORK_SETTINGS></RIB_INFO>" \
+      && echo "${G}iLO-Netzwerk gesetzt. Das iLO ist in etwa einer Minute unter https://$IP erreichbar.${N}"
+    rm -f /run/live-info/bmc; systemctl restart live-bmc-detect 2>/dev/null &
+    ;;
+  dhcp)
+    bestaetigen "iLO bezieht seine IP künftig per DHCP. Das iLO startet dabei neu." || { echo "Abgebrochen."; exit 0; }
+    ribcl "<RIB_INFO MODE=\"write\"><MOD_NETWORK_SETTINGS><DHCP_ENABLE value=\"Y\"/><DHCP_GATEWAY value=\"Y\"/><DHCP_DNS_SERVER value=\"Y\"/></MOD_NETWORK_SETTINGS></RIB_INFO>" \
+      && echo "${G}iLO auf DHCP umgestellt.${N} Die neue Adresse zeigt 'ilo' in etwa einer Minute."
+    rm -f /run/live-info/bmc; systemctl restart live-bmc-detect 2>/dev/null &
+    ;;
+  neustart)
+    bestaetigen "Das iLO wird neu gestartet (der Server selbst läuft weiter)." || { echo "Abgebrochen."; exit 0; }
+    ribcl '<RIB_INFO MODE="write"><RESET_RIB/></RIB_INFO>' && echo "${G}iLO-Neustart ausgelöst.${N}"
+    ;;
+  log)
+    ipmi_laden || { echo "Keine IPMI-Schnittstelle gefunden."; exit 1; }
+    ipmitool sel elist 2>/dev/null | tail -n "${2:-30}"
+    ;;
+  -h|--help|hilfe) hilfe ;;
+  *) echo "Unbekannter Befehl: $1"; hilfe; exit 1 ;;
+esac
+EOF
+
+# Befehl "teilen": Berichte im Browser abholen
+cat > $INC/usr/local/bin/teilen <<'EOF'
+#!/bin/bash
+# Berichte aus /root/reports im Browser bereitstellen.
+# Läuft das Web-Panel, steht dort der Reiter "Berichte" (mit Anmeldung).
+# Sonst startet ein einfacher Webserver ohne Anmeldung, bis Strg+C gedrückt wird.
+export LC_ALL=C.UTF-8
+Y=$'\e[1;33m'; G=$'\e[1;32m'; N=$'\e[0m'
+IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
+IP=${IP:-<IP-Adresse>}
+mkdir -p /root/reports
+if systemctl is-active -q toolbox-panel 2>/dev/null; then
+  PP=$(. /etc/live-info/panel.conf 2>/dev/null; echo "${WEBPANEL_PORT:-443}"); [ "$PP" = 443 ] && PP="" || PP=":$PP"
+  echo "${G}Das Web-Panel läuft:${N} https://$IP$PP  → Reiter 'Berichte' (Anmeldung als root)"
+  exit 0
+fi
+PORT=${1:-8080}
+echo "${Y}Achtung:${N} /root/reports ist jetzt OHNE Anmeldung und unverschlüsselt erreichbar:"
+echo "   http://$IP:$PORT"
+echo "Beenden mit Strg+C."
+exec python3 -m http.server "$PORT" --directory /root/reports
 EOF
 
 # Fallback: feste IP setzen, wenn DHCP nicht antwortet
@@ -868,7 +1062,8 @@ chmod 755 /usr/local/bin/* /usr/local/sbin/*
 chmod 644 /usr/local/lib/toolbox/*
 if [ -f /etc/live-info/root-password ]; then chmod 600 /etc/live-info/root-password; fi
 rm -f /etc/update-motd.d/10-uname
-systemctl enable systemd-networkd systemd-resolved ssh ssh-hostkeys lldpd live-bmc-detect live-fallback-ip
+systemctl enable systemd-networkd systemd-resolved systemd-timesyncd ssh ssh-hostkeys lldpd live-bmc-detect live-fallback-ip
+if [ "${WEBPANEL}" = yes ]; then systemctl enable toolbox-panel; fi
 systemctl disable networking 2>/dev/null || true   # DHCP macht systemd-networkd
 EOF
 

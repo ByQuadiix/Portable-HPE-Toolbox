@@ -37,6 +37,31 @@ jobs:
       - name: ShellCheck (nur Fehler)
         run: shellcheck -S error build-iso.sh erzeugt/*
 
+  python:
+    name: Python (Web-Panel)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Syntax
+        run: python -m py_compile live/panel.py
+      - name: Pyflakes
+        run: |
+          pip install --quiet pyflakes
+          pyflakes live/panel.py
+      - name: Panel startet und liefert die Anmeldeseite
+        run: |
+          mkdir -p /tmp/tb && printf 'WEBPANEL=yes\n' > /tmp/tb/panel.conf
+          sed -e 's#/etc/live-info/panel.conf#/tmp/tb/panel.conf#' -e 's#/run/toolbox-panel#/tmp/tb/run#' live/panel.py > /tmp/tb/panel.py
+          TOOLBOX_PANEL_PORT=18443 python /tmp/tb/panel.py &
+          for i in $(seq 1 20); do curl -sk https://127.0.0.1:18443/ > /tmp/tb/seite.html && break; sleep 1; done
+          grep -q 'Anmeldung als root' /tmp/tb/seite.html
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:18443/api/uebersicht)" = 401
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:18443/api/aktion)" = 401
+          echo "Panel ok: Anmeldeseite erreichbar, API ohne Anmeldung gesperrt"
+
   powershell:
     name: PowerShell (ISO-bauen.ps1, Einstellungen)
     runs-on: windows-latest
