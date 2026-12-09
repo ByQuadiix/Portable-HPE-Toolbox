@@ -1,7 +1,7 @@
 # Portable HPE Toolbox
 
 [![Check scripts](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml/badge.svg)](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml)
-![Version](https://img.shields.io/badge/version-1.3.0-blue)
+![Version](https://img.shields.io/badge/version-1.3.1-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 [Deutsch](README.md) · **English**
@@ -44,7 +44,7 @@ Your settings live in `einstellungen.local.ps1`. It is created from the template
 | Setting | Meaning |
 |---|---|
 | `$Hostname` | Fixed hostname of the live system |
-| `$RootPasswort` | Root password for console and SSH |
+| `$RootPasswort` | Root password for console, SSH and web panel. **Always use single quotes**: `'My$Password'`. With `"…"` PowerShell would swallow `$` characters (the builder then stops with a hint). Write a `'` inside the password as `''`. |
 | `$PasswortAnzeigen` | Show the password in the startup overview |
 | `$SshPasswortLogin` | `$false` = SSH with key only |
 | `$SshPublicKey` | Path to a `.pub` file installed as root's `authorized_keys` |

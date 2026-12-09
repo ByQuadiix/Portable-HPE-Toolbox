@@ -1,7 +1,7 @@
 # Portable HPE Toolbox
 
 [![Skripte prüfen](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml/badge.svg)](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml)
-![Version](https://img.shields.io/badge/version-1.3.0-blue)
+![Version](https://img.shields.io/badge/version-1.3.1-blue)
 ![Lizenz](https://img.shields.io/badge/lizenz-MIT-green)
 
 **Deutsch** · [English](README.en.md)
@@ -24,7 +24,7 @@ Baut per Doppelklick unter Windows eine **Debian-13-Live-ISO** als Werkzeugkaste
 
 ```
 ╔════════════════════════════════════════════════════════════════════════════╗
-║                        PORTABLE HPE TOOLBOX  v1.3.0                        ║
+║                        PORTABLE HPE TOOLBOX  v1.3.1                        ║
 ╟─ ZUGANG ───────────────────────────────────────────────────────────────────╢
 ║  Benutzer        root                                                      ║
 ║  Passwort        ********                                                  ║
@@ -64,7 +64,7 @@ Deine Einstellungen stehen in `einstellungen.local.ps1`. Die Datei wird aus der 
 | Einstellung | Bedeutung |
 |---|---|
 | `$Hostname` | Fester Hostname des Live-Systems |
-| `$RootPasswort` | Root-Passwort für Konsole und SSH |
+| `$RootPasswort` | Root-Passwort für Konsole, SSH und Web-Panel. **Immer in einfachen Anführungszeichen**: `'Mein$Passwort'`. Bei `"…"` würde PowerShell `$`-Zeichen verschlucken (der Builder bricht dann mit einem Hinweis ab). Ein `'` im Passwort schreibst du als `''`. |
 | `$PasswortAnzeigen` | Passwort in der Start-Übersicht anzeigen |
 | `$SshPasswortLogin` | `$false` = SSH nur mit Key |
 | `$SshPublicKey` | Pfad zu einer `.pub`-Datei, die als `authorized_keys` für root eingebaut wird |

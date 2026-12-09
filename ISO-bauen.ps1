@@ -43,6 +43,13 @@ if (-not (Test-Path $Lokal)) {
     Start-Process notepad.exe $Lokal
     exit 0
 }
+# Passwort in "doppelten" Anführungszeichen mit $ oder ` würde PowerShell still verändern -> abbrechen
+$pwZeile = Select-String -Path $Lokal -Pattern '^\s*\$RootPasswort\s*=\s*"(.*)"' | Select-Object -First 1
+if ($pwZeile -and $pwZeile.Matches[0].Groups[1].Value -match '[$`]') {
+    Fehler ("In einstellungen.local.ps1 steht das Root-Passwort in doppelten Anführungszeichen und enthält `$ oder ``.`n" +
+            "       PowerShell würde diese Zeichen verändern. Bitte einfache Anführungszeichen verwenden:`n" +
+            "       `$RootPasswort = 'Dein`$Passwort'")
+}
 . $Lokal
 # Standardwerte für Einstellungen, die in älteren lokalen Dateien noch fehlen
 if ($null -eq $FallbackIP)        { $FallbackIP = "" }
@@ -55,7 +62,7 @@ if ($null -eq $WebPanelPort)      { $WebPanelPort = 443 }
 
 # ---------- Einstellungen prüfen ----------
 if (-not (Test-Path $BuildSh)) { Fehler "build-iso.sh fehlt im Ordner $Root" }
-if ($RootPasswort -eq "BitteAendern!" -or -not $RootPasswort) { Fehler "Bitte zuerst in einstellungen.local.ps1 ein eigenes Root-Passwort eintragen." }
+if ($RootPasswort -eq 'BitteAendern!' -or -not $RootPasswort) { Fehler "Bitte zuerst in einstellungen.local.ps1 ein eigenes Root-Passwort eintragen." }
 if ($Hostname -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$') { Fehler "Ungültiger Hostname '$Hostname' (nur Buchstaben, Ziffern und Bindestrich)." }
 if ($SshPublicKey -and -not (Test-Path $SshPublicKey)) { Fehler "SSH-Key-Datei nicht gefunden: $SshPublicKey" }
 if ($FallbackIP -and $FallbackIP -notmatch '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$') { Fehler "FallbackIP '$FallbackIP' muss mit Netzmaske angegeben werden, z.B. 192.168.1.250/24" }

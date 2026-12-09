@@ -8,7 +8,8 @@
 
 # ---------- Zugang ----------
 $Hostname          = "meinserver"        # fester Hostname des Live-Systems
-$RootPasswort      = "BitteAendern!"     # Root-Passwort (Konsole und SSH)
+$RootPasswort      = 'BitteAendern!'     # Root-Passwort (Konsole, SSH, Web-Panel) – IMMER in 'einfachen' Anführungszeichen,
+                                         # sonst verschluckt PowerShell $-Zeichen. Ein ' im Passwort als '' schreiben.
 $PasswortAnzeigen  = $true               # Passwort in der Start-Übersicht zeigen (steht dann im Klartext in der ISO)
 $SshPasswortLogin  = $true               # $false = SSH nur mit Key
 $SshPublicKey      = ""                  # optional, z.B. "C:\Users\Max\.ssh\id_ed25519.pub"

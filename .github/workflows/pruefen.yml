@@ -99,4 +99,4 @@ jobs:
             echo "::error::einstellungen.local.ps1 ist im Repository – sie enthält das Root-Passwort!"; exit 1
           fi
       - name: Vorlage enthält nur den Platzhalter
-        run: grep -q '^\$RootPasswort *= *"BitteAendern!"' einstellungen.beispiel.ps1
+        run: grep -qE '^\$RootPasswort +=  *.BitteAendern!.( |$)' einstellungen.beispiel.ps1

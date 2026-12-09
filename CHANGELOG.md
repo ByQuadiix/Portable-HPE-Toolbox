@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an der Portable HPE Toolbox. Die Version steht in der Datei `VERSION` und wird in der Start-Übersicht des Live-Systems angezeigt.
 
+## [1.3.1] – 2026-12-09
+
+### Behoben
+- **`$` im Root-Passwort ging verloren:** In `"doppelten"` Anführungszeichen ersetzt PowerShell `$name` durch eine (leere) Variable. Die Vorlage nutzt jetzt `'einfache'` Anführungszeichen. Der Builder bricht ab, wenn das Passwort in doppelten Anführungszeichen `$` oder `` ` `` enthält, statt still ein falsches Passwort einzubauen.
+
 ## [1.3.0] – 2026-12-08
 
 ### Neu
