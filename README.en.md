@@ -1,7 +1,7 @@
 # Portable HPE Toolbox
 
 [![Check scripts](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml/badge.svg)](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml)
-![Version](https://img.shields.io/badge/version-1.3.1-blue)
+![Version](https://img.shields.io/badge/version-1.4.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 [Deutsch](README.md) · **English**
@@ -97,7 +97,7 @@ For `report`, `belastung` and `loeschen`, the last argument sets where results a
 
 - **CPU and RAM** are loaded with `stress-ng`, and memory is verified (`--verify`).
 - **Drives** are tested with `fio`, **read-only**. No data is changed.
-- **Monitored:** CPU and server temperatures (every 15 s, also as CSV), memory errors (EDAC), new iLO event log entries and hardware messages in the kernel log.
+- **Monitored:** CPU and server temperatures and fan duty (every 15 s, also as CSV), memory errors (EDAC), CPU throttling, new iLO event log entries, fan faults of the last 24 hours and hardware messages in the kernel log.
 - The result is **BESTANDEN** (*passed*) or **FEHLER** (*failed*) with reasons. Correctable memory errors, new iLO events and temperatures of 95 °C or more are shown as warnings.
 
 ### `loeschen` – wipe drives with PDF certificate
@@ -118,7 +118,7 @@ Instead of writing the ISO to its own stick with Rufus, you can copy it to a [Ve
 - If it does not boot, press **Ctrl+R** in the Ventoy menu to switch to **GRUB2 mode** and select the ISO again.
 - The Ventoy stick counts as the live medium. `loeschen` never offers it, and it is not used as the target of `report usb`, `belastung … usb` or `loeschen usb`. Use a second stick or `scp` instead.
 
-> Ventoy operation has not been tested on real hardware yet. Feedback via issues is welcome.
+> Tested on an HPE ProLiant DL360 Gen10 with Ventoy: boot, stick detection (it is never offered for wiping), web panel, `report` and `belastung`.
 
 ## Own vendor tools (`extra-debs/`)
 

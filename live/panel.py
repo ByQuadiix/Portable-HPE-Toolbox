@@ -209,9 +209,20 @@ def uebersicht():
     sockel = len({z for z in cpuinfo.splitlines() if z.startswith("physical id")}) or 1
     uptime = float(lies("/proc/uptime", "0").split()[0])
     rc, ntp = befehl(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], 5)
-    rc, lspci = befehl(["lspci"], 10)
-    controller = [re.sub(r"^\S+ [^:]+: | \(rev \w+\)", "", z).replace("Hewlett-Packard Company", "HPE")
-                  for z in lspci.splitlines() if re.search(r"raid bus|serial attached scsi|smart array|megaraid", z, re.I)]
+    controller = []
+    raid_zustand = None
+    if vorhanden("ssacli"):
+        rc, ssa = befehl(["ssacli", "ctrl", "all", "show", "config"], 30)
+        controller = [re.sub(r"\s+\(sn:.*|^\s+", "", z) for z in ssa.splitlines() if "in Slot" in z]
+        if controller:
+            ld = [z for z in ssa.splitlines() if "logicaldrive" in z]
+            pd = [z for z in ssa.splitlines() if "physicaldrive" in z]
+            schlecht = [z.strip() for z in ld + pd if not z.rstrip().endswith(", OK)")]
+            raid_zustand = {"logisch": len(ld), "platten": len(pd), "fehler": schlecht}
+    if not controller:
+        rc, lspci = befehl(["lspci"], 10)
+        controller = [re.sub(r"^\S+ [^:]+: | \(rev \w+\)", "", z).replace("Hewlett-Packard Company", "HPE")
+                      for z in lspci.splitlines() if re.search(r"raid bus|serial attached scsi|smart array|megaraid", z, re.I)]
     return {
         "hostname": socket.gethostname(),
         "version": lies("/etc/live-info/version", "?"),
@@ -238,6 +249,7 @@ def uebersicht():
         "fallback": lies("/run/live-info/fallback-active"),
         "bmc": lies("/run/live-info/bmc", "wird ermittelt …"),
         "controller": controller,
+        "raid_zustand": raid_zustand,
     }
 
 
@@ -265,13 +277,26 @@ def netzwerk():
     return {"karten": karten, "gateway": gw, "dns": dns_server(), "lldp": lldp, "routen": routen}
 
 
-def smart_daten():
+def smart_liste():
+    """Direkt sichtbare Laufwerke plus physische Platten hinter Smart-Array-Controllern (cciss,N)."""
     scan = json_befehl(["smartctl", "--scan-open", "-j"], 30) or {}
+    liste = [(g.get("name"), g.get("type")) for g in scan.get("devices", []) if g.get("name")]
+    rc, lsscsi = befehl(["lsscsi", "-g"], 15)
+    for zeile in lsscsi.splitlines():
+        teile = zeile.split()
+        if len(teile) > 2 and teile[1] == "storage" and teile[-1].startswith("/dev/sg"):
+            for n in range(128):
+                rc, out = befehl(["smartctl", "-i", "-d", f"cciss,{n}", teile[-1]], 20)
+                if "No such device" in out:
+                    break
+                if re.search(r"serial number", out, re.I):
+                    liste.append((teile[-1], f"cciss,{n}"))
+    return liste
+
+
+def smart_daten():
     ergebnis = []
-    for gerät in scan.get("devices", []):
-        name, typ = gerät.get("name"), gerät.get("type")
-        if not name:
-            continue
+    for name, typ in smart_liste():
         d = json_befehl(["smartctl", "-H", "-i", "-A", "-j", "-d", typ, name], 30) or {}
         status = d.get("smart_status", {})
         ergebnis.append({
@@ -280,7 +305,7 @@ def smart_daten():
             "seriennummer": d.get("serial_number", ""),
             "groesse_gb": round(d.get("user_capacity", {}).get("bytes", 0) / 1e9),
             "ok": status.get("passed") if "passed" in status else None,
-            "temperatur": d.get("temperature", {}).get("current"),
+            "temperatur": d.get("temperature", {}).get("current") or None,   # 0 = nicht messbar (z.B. logische Laufwerke)
             "stunden": d.get("power_on_time", {}).get("hours"),
         })
     return ergebnis
@@ -744,7 +769,9 @@ async uebersicht(m){const zeichne=async()=>{const d=await api("uebersicht");
   ["Gateway",d.gateway||"–"],["DNS",d.dns.join(", ")||"–"],["iLO / BMC",d.bmc],
   ["Uhrzeit",d.zeit+(d.ntp?" (NTP)":" (nicht synchronisiert)"),d.ntp?"gut":"warn"]])),
  karte("Software",tabelle([["Hostname",d.hostname],["Toolbox",d.version+" (gebaut "+d.gebaut+")"],["System",d.os],["Kernel",d.kernel],
-  ["RAID-Controller",d.controller.join("\\n")||"keiner erkannt"]]))));};
+  ["RAID-Controller",d.controller.join("\\n")||"keiner erkannt"],
+  d.raid_zustand?["RAID-Zustand",d.raid_zustand.fehler.length?d.raid_zustand.fehler.join("\\n"):
+   d.raid_zustand.logisch+" logische Laufwerke, "+d.raid_zustand.platten+" Platten – alle OK",d.raid_zustand.fehler.length?"schlecht":"gut"]:null]))));};
  await zeichne();wiederhole(zeichne,10000);},
 
 async netzwerk(m){const d=await api("netzwerk");

@@ -1,7 +1,7 @@
 # Portable HPE Toolbox
 
 [![Skripte prüfen](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml/badge.svg)](https://github.com/ByQuadiix/Portable-HPE-Toolbox/actions/workflows/pruefen.yml)
-![Version](https://img.shields.io/badge/version-1.3.1-blue)
+![Version](https://img.shields.io/badge/version-1.4.0-blue)
 ![Lizenz](https://img.shields.io/badge/lizenz-MIT-green)
 
 **Deutsch** · [English](README.en.md)
@@ -24,7 +24,7 @@ Baut per Doppelklick unter Windows eine **Debian-13-Live-ISO** als Werkzeugkaste
 
 ```
 ╔════════════════════════════════════════════════════════════════════════════╗
-║                        PORTABLE HPE TOOLBOX  v1.3.1                        ║
+║                        PORTABLE HPE TOOLBOX  v1.4.0                        ║
 ╟─ ZUGANG ───────────────────────────────────────────────────────────────────╢
 ║  Benutzer        root                                                      ║
 ║  Passwort        ********                                                  ║
@@ -153,7 +153,7 @@ belastung 120 usb    # 2 Stunden, Protokoll auf USB-Stick
 
 - **CPU und RAM** werden mit `stress-ng` belastet. Der Arbeitsspeicher wird dabei auf Fehler geprüft (`--verify`).
 - **Laufwerke** werden mit `fio` **nur gelesen**. Es werden keine Daten verändert.
-- **Überwacht** werden CPU- und Server-Temperaturen (alle 15 s, auch als CSV), Speicherfehler (EDAC), neue Einträge im iLO-Ereignisprotokoll und Hardware-Meldungen im Kernel-Log.
+- **Überwacht** werden CPU- und Server-Temperaturen sowie die Lüfterleistung (alle 15 s, auch als CSV), Speicherfehler (EDAC), CPU-Drosselung, neue Einträge im iLO-Ereignisprotokoll, Lüfter-Störungen der letzten 24 Stunden und Hardware-Meldungen im Kernel-Log.
 - Am Ende steht **BESTANDEN** oder **FEHLER** mit Begründung. Korrigierbare Speicherfehler, neue iLO-Ereignisse und Temperaturen ab 95 °C erscheinen als Warnung.
 
 ### `loeschen` – Laufwerke löschen mit PDF-Protokoll
@@ -179,7 +179,7 @@ Statt die ISO mit Rufus auf einen eigenen Stick zu schreiben, kannst du sie auf 
 - Startet sie nicht, im Ventoy-Menü mit **Strg+R** in den **GRUB2-Modus** wechseln und die ISO erneut wählen.
 - Der Ventoy-Stick gilt als Live-Medium. Er wird von `loeschen` nie angeboten und nicht als Ziel für `report usb`, `belastung … usb` oder `loeschen usb` verwendet. Nimm dafür einen zweiten Stick oder `scp`.
 
-> Der Ventoy-Betrieb ist bisher nicht auf echter Hardware getestet. Rückmeldungen gern als Issue.
+> Getestet auf einem HPE ProLiant DL360 Gen10 mit Ventoy: Start, Erkennung des Sticks (er wird nie zum Löschen angeboten), Web-Panel, `report` und `belastung`.
 
 ## Eigene Hersteller-Tools (`extra-debs/`)
 

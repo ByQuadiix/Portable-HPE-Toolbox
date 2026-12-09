@@ -296,14 +296,28 @@ CPU=$(awk -F': ' '/^model name/{print $2; exit}' /proc/cpuinfo | sed -E 's/\((R|
 SOCK=$(grep '^physical id' /proc/cpuinfo | sort -u | wc -l); (( SOCK < 1 )) && SOCK=1
 MEM=$(awk '/MemTotal/{printf "%.0f GB", $2/1048576}' /proc/meminfo)
 row "CPU / RAM" "${SOCK}x ${CPU:-?} · $(nproc) Threads · $MEM RAM"
-lspci 2>/dev/null | grep -iE 'raid bus|serial attached scsi|smart array|megaraid' \
-  | sed -E 's/^[^ ]+ [^:]+: //; s/ \(rev [0-9a-f]+\)//; s/Hewlett-Packard Company/HPE/' | head -3 | while read -r ctl; do row "RAID/SAS" "$ctl"; done
+# RAID: bei Smart Array den HPE-Namen und den Zustand von Arrays/Platten, sonst lspci
+SSA=""; command -v ssacli >/dev/null && SSA=$(timeout 15 ssacli ctrl all show config 2>/dev/null)
+if grep -q 'in Slot' <<< "$SSA"; then
+  grep 'in Slot' <<< "$SSA" | sed -E 's/ +\(sn:.*//; s/^ +//; s/ in Slot ([^ ]+).*/ (Slot \1)/' | head -3 | while read -r ctl; do row "RAID-Controller" "$ctl"; done
+  LD=$(grep -c 'logicaldrive' <<< "$SSA"); PD=$(grep -c 'physicaldrive' <<< "$SSA")
+  LDX=$(grep 'logicaldrive' <<< "$SSA" | grep -vc ', OK)'); PDX=$(grep 'physicaldrive' <<< "$SSA" | grep -vc ', OK)')
+  if (( LDX + PDX == 0 )); then row "RAID-Zustand" "$LD logische Laufwerke, $PD Platten – alle OK" "$G"
+  else row "RAID-Zustand" "$LDX logische Laufwerke / $PDX Platten NICHT OK  →  ssacli ctrl all show config" "$R"; fi
+else
+  lspci 2>/dev/null | grep -iE 'raid bus|serial attached scsi|smart array|megaraid' \
+    | sed -E 's/^[^ ]+ [^:]+: //; s/ \(rev [0-9a-f]+\)//; s/Hewlett-Packard Company/HPE/' | head -3 | while read -r ctl; do row "RAID/SAS" "$ctl"; done
+fi
 if [ -s /run/live-info/bmc ]; then row "iLO / BMC" "$(cat /run/live-info/bmc)"; else row "iLO / BMC" "wird ermittelt … (später: info)" "$D"; fi
+# shellcheck source=/dev/null
+. /usr/local/lib/toolbox/ziel.sh
+TB=$( { live_disk; toolbox_disks; } 2>/dev/null | sort -u)
 mapfile -t DISKS < <(lsblk -dn -e 1,7,11 -o NAME,SIZE,MODEL 2>/dev/null | grep -v '^zram')
 for i in "${!DISKS[@]}"; do
-  (( i >= 4 )) && { row "" "+ $(( ${#DISKS[@]} - 4 )) weitere Laufwerke  →  lsblk" "$D"; break; }
+  (( i >= 5 )) && { row "" "+ $(( ${#DISKS[@]} - 5 )) weitere Laufwerke  →  lsblk" "$D"; break; }
   read -r dn ds dm <<< "${DISKS[$i]}"
-  row "Disk $dn" "$(printf '%-8s %s' "$ds" "$dm")"
+  if grep -qxF "$dn" <<< "$TB"; then row "Disk $dn" "$(printf '%-8s %s  (Toolbox-Stick)' "$ds" "$dm")" "$D"
+  else row "Disk $dn" "$(printf '%-8s %s' "$ds" "$dm")"; fi
 done
 
 section "HILFE"
@@ -357,6 +371,8 @@ cat > $INC/usr/local/bin/report <<'EOF'
 export LC_ALL=C.UTF-8
 C=$'\e[1;36m'; G=$'\e[1;32m'; Y=$'\e[1;33m'; N=$'\e[0m'
 [ "$(id -u)" = 0 ] || { echo "Bitte als root ausführen."; exit 1; }
+# shellcheck source=/dev/null
+. /usr/local/lib/toolbox/ziel.sh
 
 HOST=$(hostname); TS=$(date +%Y-%m-%d_%H%M)
 SN=$(sed 's/ *$//; s/[^A-Za-z0-9_-]//g' /sys/class/dmi/id/product_serial 2>/dev/null)
@@ -400,9 +416,12 @@ run storage/mdstat.txt          cat /proc/mdstat
 run storage/mdadm.txt           mdadm --detail --scan --verbose
 run storage/lvm.txt             sh -c 'pvs; echo; vgs; echo; lvs -a'
 run storage/smart-scan.txt      smartctl --scan-open
-smartctl --scan-open 2>/dev/null | while read -r dev _ typ _; do
+# inkl. physischer Platten hinter Smart-Array-Controllern (cciss,N)
+# smartctl-Rückgabewerte sind Bitmasken: nur Bit 0/1 (Aufruf/Öffnen) sind echte Fehler
+smart_geraete | while read -r dev typ; do
   [ -n "$dev" ] || continue
-  run "storage/smart-$(basename "$dev")-${typ//[^A-Za-z0-9]/_}.txt" smartctl -x "$dev" -d "$typ"
+  run "storage/smart-$(basename "$dev")-${typ//[^A-Za-z0-9]/_}.txt" \
+      sh -c 'smartctl -x "$1" -d "$2"; r=$?; [ $((r & 3)) -eq 0 ]' _ "$dev" "$typ"
 done
 if have nvme; then
   run storage/nvme-list.txt     nvme list
@@ -451,8 +470,6 @@ done
 ZIP="$WORK/$NAME.zip"
 
 # ---------- Ziel ----------
-# shellcheck source=/dev/null
-. /usr/local/lib/toolbox/ziel.sh
 ziel_oeffnen "${1:-}" || exit 1
 cp "$ZIP" "$ZIEL/"
 echo
@@ -472,10 +489,50 @@ cat > $INC/usr/local/lib/toolbox/ziel.sh <<'EOF'
 #   ziel_abholhinweis  zeigt den scp-Befehl zum Abholen
 #   ziel_schliessen    sync und ggf. USB-Stick aushängen
 
-# Physisches Laufwerk (z.B. sdb) zu einem Gerät, auch durch Partition, Device-Mapper (Ventoy) hindurch
+# Physisches Laufwerk (z.B. sdb) zu einem Gerät, auch durch Partition und Device-Mapper hindurch.
+# Ventoy versteckt /dev/mapper/ventoy vor lsblk – dann über dmsetup die darunterliegenden Geräte suchen.
 disk_von() {
+  local d dep
   case "$1" in /dev/*) ;; *) return 0 ;; esac
-  lsblk -snro NAME,TYPE "$1" 2>/dev/null | awk '$2 == "disk" {print $1; exit}'
+  d=$(lsblk -snro NAME,TYPE "$1" 2>/dev/null | awk '$2 == "disk" {print $1; exit}')
+  if [ -n "$d" ]; then echo "$d"; return 0; fi
+  case "$1" in
+    /dev/mapper/*|/dev/dm-*)
+      for dep in $(dmsetup deps -o devname "$(basename "$1")" 2>/dev/null | grep -o '([^)]*)' | tr -d '()'); do
+        disk_von "/dev/$dep"
+      done ;;
+  esac
+}
+
+# Sicherheitsnetz: Laufwerke mit Toolbox- oder Ventoy-Partition (anhand des Labels).
+# blkid liest das Label direkt vom Datenträger (lsblk kennt es unter Ventoy nicht).
+toolbox_disks() {
+  local p b l
+  for p in /sys/class/block/*; do
+    b=${p##*/}
+    case "$b" in loop*|ram*|zram*|dm-*|sr*) continue ;; esac
+    l=$(blkid -s LABEL -o value "/dev/$b" 2>/dev/null)
+    case "$l" in
+      IT-TOOLS-*|Ventoy|VTOYEFI)
+        # Partition -> übergeordnetes Laufwerk direkt aus sysfs (lsblk kennt es unter Ventoy nicht)
+        if [ -e "$p/partition" ]; then basename "$(dirname "$(readlink -f "$p")")"; else echo "$b"; fi ;;
+    esac
+  done | sort -u
+}
+
+# Laufwerke, deren SMART-Werte lesbar sind: "GERÄT TYP" je Zeile.
+# Neben den direkt sichtbaren Laufwerken auch die physischen Platten hinter
+# HPE-Smart-Array-Controllern (smartpqi/hpsa) über "-d cciss,N" am Controller-Gerät.
+smart_geraete() {
+  local sg n out
+  smartctl --scan-open 2>/dev/null | awk '$1 ~ /^\/dev\// && $2 == "-d" {print $1, $3}'
+  for sg in $(lsscsi -g 2>/dev/null | awk '$2 == "storage" {print $NF}'); do
+    for n in $(seq 0 127); do
+      out=$(timeout 20 smartctl -i -d "cciss,$n" "$sg" 2>&1)
+      grep -q 'No such device' <<< "$out" && break
+      grep -qi 'Serial Number' <<< "$out" && echo "$sg cciss,$n"
+    done
+  done
 }
 
 # Alle Laufwerke, von denen das Live-System läuft (normal, per findiso oder unter Ventoy)
@@ -538,7 +595,7 @@ ziel_schliessen() {
 # Laufwerksliste als TSV: name size rota tran model serial (ohne Live-Medium, zram, Ziel-Stick)
 laufwerke() {
   local ausser
-  ausser=$( { live_disk; ziel_disk; } 2>/dev/null | sed '/^$/d')
+  ausser=$( { live_disk; ziel_disk; toolbox_disks; } 2>/dev/null | sed '/^$/d' | sort -u)
   lsblk -dpJ -e 1,7,11 -o NAME,SIZE,TYPE,ROTA,TRAN,MODEL,SERIAL 2>/dev/null \
     | jq -r '.blockdevices[] | select(.type=="disk") | [.name, .size, (if .rota then "HDD" else "SSD" end), (.tran // "-"), (.model // "-"), (.serial // "-")] | @tsv' \
     | while IFS=$'\t' read -r n s r t m sn; do
@@ -725,6 +782,9 @@ sel_count() { if [ -n "$IPMI" ]; then ipmitool sel elist 2>/dev/null | wc -l; el
 cpu_temp()  { sensors -u 2>/dev/null | awk '/temp[0-9]+_input/ {v=$2+0; if (v>m) m=v} END {printf "%d", m}'; }
 srv_temp()  { [ -n "$IPMI" ] || { echo 0; return; }
               ipmitool sdr type Temperature 2>/dev/null | awk -F'|' '/degrees C/ {gsub(/[^0-9.]/, "", $5); v=$5+0; if (v>m) m=v} END {printf "%d", m}'; }
+luefter()   { [ -n "$IPMI" ] || { echo 0; return; }   # höchste Lüfterleistung in Prozent (iLO "DutyCycle")
+              ipmitool sdr type Fan 2>/dev/null | awk -F'|' '/DutyCycle/ {x=$5; gsub(/,/, ".", x); gsub(/[^0-9.]/, "", x); v=x+0; if (v>m) m=v} END {printf "%d", m}'; }
+drossel()   { cat /sys/devices/system/cpu/cpu*/thermal_throttle/*_throttle_count 2>/dev/null | awk '{s+=$1} END {print s+0}'; }
 mmss()      { printf '%02d:%02d' $(($1 / 60)) $(($1 % 60)); }
 
 # ---------- Ausgangswerte ----------
@@ -755,15 +815,15 @@ for z in "${LISTE[@]}"; do
 done
 
 # ---------- Überwachen ----------
-echo "zeit;cpu_max_c;server_max_c" > "$LOG/temperaturen.csv"
-MAXC=0; MAXS=0; START=$(date +%s)
+echo "zeit;cpu_max_c;server_max_c;luefter_max_prozent" > "$LOG/temperaturen.csv"
+MAXC=0; MAXS=0; MAXL=0; DR0=$(drossel); START=$(date +%s)
 while kill -0 "$SPID" 2>/dev/null; do
   T=$(( $(date +%s) - START ))
-  c=$(cpu_temp); s=$(srv_temp)
-  (( c > MAXC )) && MAXC=$c; (( s > MAXS )) && MAXS=$s
-  echo "$(mmss $T);$c;$s" >> "$LOG/temperaturen.csv"
-  printf '\r  %s / %s   CPU %3d°C (max %3d°C)   Server-Sensoren %3d°C (max %3d°C)   ' \
-         "$(mmss $T)" "$(mmss $SEK)" "$c" "$MAXC" "$s" "$MAXS"
+  c=$(cpu_temp); s=$(srv_temp); l=$(luefter)
+  (( c > MAXC )) && MAXC=$c; (( s > MAXS )) && MAXS=$s; (( l > MAXL )) && MAXL=$l
+  echo "$(mmss $T);$c;$s;$l" >> "$LOG/temperaturen.csv"
+  printf '\r  %s / %s   CPU %3d°C (max %3d°C)   Server %3d°C (max %3d°C)   Lüfter %3d%%   ' \
+         "$(mmss $T)" "$(mmss $SEK)" "$c" "$MAXC" "$s" "$MAXS" "$l"
   sleep 15 & wait $! 2>/dev/null   # so unterbricht Strg+C sofort
   [ -n "$ABGEBROCHEN" ] && break
 done
@@ -792,13 +852,24 @@ for d in "${FIOFEHLER[@]}"; do FEHLER+=("Lesefehler auf $d (siehe fio-$(basename
 grep -qiE 'mce|machine check|hardware error|i/o error|blk_update_request' "$LOG/kernel-meldungen.txt" && FEHLER+=("Hardware-Fehler im Kernel-Log (siehe kernel-meldungen.txt)")
 grep -qiE 'critical temperature|throttl' "$LOG/kernel-meldungen.txt" && WARN+=("Überhitzung/Drosselung im Kernel-Log")
 (( SELNEU > 0 )) && WARN+=("$SELNEU neue Einträge im iLO-Ereignisprotokoll (siehe ilo-ereignisse-neu.txt)")
-(( MAXC >= 95 )) && WARN+=("CPU-Temperatur erreichte $MAXC °C")
+(( MAXC >= 95 )) && WARN+=("CPU-Temperatur erreichte $MAXC °C – Lüfter, Kühlkörper und Luftführung prüfen")
+DR=$(( $(drossel) - DR0 ))
+(( DR > 0 )) && WARN+=("CPU wurde $DR-mal wegen Temperatur gedrosselt")
+if [ -n "$IPMI" ]; then
+  # Lüfter-Ereignisse der letzten 24 Stunden aus dem iLO-Protokoll (auch vor dem Test)
+  ipmitool sel elist 2>/dev/null | grep -i 'fan' | tail -n 50 > "$LOG/ilo-luefter-ereignisse.txt"
+  # Datum je nach Locale als TT.MM.JJJJ, MM/TT/JJJJ oder MM/TT/JJ
+  TAGE=""
+  for t in today yesterday; do for fmt in %d.%m.%Y %m/%d/%Y %m/%d/%y; do TAGE="$TAGE|$(date -d "$t" +"$fmt")"; done; done
+  LF=$(grep -E "\| *(${TAGE#|}) *\|" "$LOG/ilo-luefter-ereignisse.txt" | grep -ciE 'non-recoverable|critical|redundancy lost|failed')
+  (( LF > 0 )) && WARN+=("$LF Lüfter-Störungen im iLO-Protokoll (heute/gestern) – siehe ilo-luefter-ereignisse.txt")
+fi
 
 {
   echo "Belastungstest $NAME"
   echo "Dauer: $MIN Minuten · Threads: $NPROC · Laufwerke (lesend): ${#LISTE[@]}"
   grad() { if [ "$1" -gt 0 ]; then echo "$1 °C"; else echo "nicht messbar"; fi; }
-  echo "Max. Temperatur CPU: $(grad "$MAXC") · Server-Sensoren: $(grad "$MAXS")"
+  echo "Max. Temperatur CPU: $(grad "$MAXC") · Server-Sensoren: $(grad "$MAXS")$( (( MAXL > 0 )) && echo " · Lüfter max. $MAXL %")"
   echo "Speicherfehler korrigierbar: $CE · nicht korrigierbar: $UE · neue iLO-Ereignisse: $SELNEU"
   echo
   if [ ${#FEHLER[@]} -eq 0 ]; then echo "ERGEBNIS: BESTANDEN"; else echo "ERGEBNIS: FEHLER"; fi

@@ -2,6 +2,21 @@
 
 Alle nennenswerten Änderungen an der Portable HPE Toolbox. Die Version steht in der Datei `VERSION` und wird in der Start-Übersicht des Live-Systems angezeigt.
 
+## [1.4.0] – 2026-12-09
+
+Getestet auf einem HPE ProLiant DL360 Gen10 (Smart Array E208i-a, iLO 5), gestartet über Ventoy.
+
+### Behoben
+- **Sicherheitsfehler unter Ventoy:** Der Boot-Stick wurde nicht als Live-Medium erkannt (Ventoy versteckt `/dev/mapper/ventoy` vor `lsblk`) und wäre von `loeschen` angeboten worden. Die Erkennung läuft jetzt über `dmsetup`. Zusätzlich gibt es ein unabhängiges Sicherheitsnetz: Laufwerke mit einer Partition `IT-TOOLS-*`, `Ventoy` oder `VTOYEFI` (Label per `blkid`, Zuordnung über sysfs) werden nie angeboten.
+- **SMART hinter Smart-Array-Controllern** wird jetzt wirklich gelesen: physische Platten über `-d cciss,N` am Controller-Gerät (smartpqi/hpsa), in `report` und im Web-Panel.
+- `smartctl`-Hinweisbits (z.B. Rückgabewert 4) erscheinen in `report` nicht mehr als Fehler.
+- Logische Laufwerke zeigen im Web-Panel „–“ statt „0 °C“.
+
+### Neu
+- Übersicht und Web-Panel zeigen den **HPE-Controller-Namen** (z.B. „Smart Array E208i-a SR Gen10“) und den **RAID-Zustand** („3 logische Laufwerke, 8 Platten – alle OK“ bzw. die fehlerhaften Einträge).
+- Der Toolbox-Stick ist in der Übersicht als „(Toolbox-Stick)“ markiert.
+- `belastung` zeichnet die **Lüfterleistung** auf, erkennt **CPU-Drosselung** und warnt bei **Lüfter-Störungen im iLO-Protokoll** der letzten 24 Stunden.
+
 ## [1.3.1] – 2026-12-09
 
 ### Behoben
